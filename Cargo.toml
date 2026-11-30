@@ -16,6 +16,8 @@ oi-kit-agent = { version = "0.1.0-alpha.15" }
 oi-kit-providers = { version = "0.1.0-alpha.15" }
 oi-kit-provider-types = { version = "0.1.0-alpha.15" }
 rmcp = { version = "3.10" }
+schemars = { version = "1.2.3" }
+serde = { version = "1" }
 tokio = { version = "1.54" }
 tokio-util = { version = "0.7" }
 uuid = { version = "1", features = ["v4"] }

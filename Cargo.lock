@@ -91,6 +91,8 @@ dependencies = [
  "oi-kit-provider-types",
  "oi-kit-providers",
  "rmcp",
+ "schemars 1.2.3",
+ "serde",
  "tokio",
  "tokio-util",
  "uuid",

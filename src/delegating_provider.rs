@@ -33,9 +33,34 @@ pub trait MessageStringifier {
 struct SimpleStringifier;
 impl MessageStringifier for SimpleStringifier {
     fn stringify(&self, req: &GenerationRequest<SimpleStringifier>) -> String {
-        let mut output = vec![format!("SYSTEM: {}", req.system_prompt)];
+        let mut output = vec![format!("SYSTEM: {}\n{}\nEND OF SYSTEM PROMPT", req.system_prompt, tools_prompt(req.tools))];
         output.extend(req.messages.iter().map(Message::as_concat_text));
-        output.join("\n")
+        output.join("\n");
+    }
+}
+
+/// Define an initial prompt for tool call formatting.
+/// This should be pulled out as a parameter
+const CHATML_CALLING: &str = r#"
+Request tool calls using ChatML conventions with the command invocation represented as JSON.
+    <tool_call>{"name":"some_tool","arguments":{"arg1":"arg_value"}}</tool_call>
+"#;
+
+/// Produce prompt text for the available tools.
+fn tools_prompt(tools: &[Tool]) -> String {
+    match tools.is_empty() {
+        true => "".to_string(),
+        false => format!("{}, You have access to the following tools: {}",
+                         CHATML_CALLING,
+                         tools.iter().map(tool_descriptor).collect::<Vec<String>>().join("\n")),
+    }
+}
+
+/// Produce a description for a single tool based on its metadata.
+fn tool_descriptor(tool: &Tool) -> String {
+    match tool.description {
+        Some(ref desc) => format!("{}: {}", tool.name, desc),
+        None => format!("{}", tool.name),
     }
 }
 
@@ -49,6 +74,8 @@ pub struct GenerationRequest<'a, S: MessageStringifier> {
     stringifier: S,
     /// Provide the system prompt.
     system_prompt: String,
+    /// Store tools to advertise for use.
+    tools: &'a [Tool],
     /// Store the sender through which responses should be emitted.
     pub tx: &'a Sender<Result<(Option<Message>, Option<ProviderUsage>), ProviderError>>,
 }
@@ -107,17 +134,19 @@ impl<G: Generator + 'static> Provider for DelegatingProvider<G> {
         _model_config: &ModelConfig,
         system: &str,
         messages: &[Message],
-        _tools: &[Tool],
+        tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<(Option<Message>, Option<ProviderUsage>), ProviderError>>(32);
         let generator = self.generator.clone();
         let messages = messages.to_vec();
+        let tools = tools.to_vec();
         let system_prompt = system.to_string();
         tokio::spawn(async move {
             tokio::task::spawn_blocking(move || {
                 let request = GenerationRequest{
                     messages: &messages,
                     stringifier: SimpleStringifier,
+                    tools: &tools,
                     tx: &tx,
                     system_prompt
                 };

@@ -57,6 +57,7 @@ mod delegating_provider;
 mod llama_cpp_generator;
 mod runtime;
 mod session;
+mod shell;
 
 /// Launch al.
 ///
@@ -86,7 +87,7 @@ async fn main() -> Result<()> {
 
     let runtime = runtime::Runtime::create(
         cancel.clone(),
-        session::ExecutionEnvironment::start_session(provider, model_config),
+        session::ExecutionEnvironment::start_session(provider, model_config, std::env::current_dir()?),
         cli::Rendererer,
         cfg.system_prompt().unwrap_or("You are a helpful assistant".to_string()),
     );

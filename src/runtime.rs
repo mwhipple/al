@@ -3,8 +3,10 @@
 //! A Runtime provides the top container for interacting with the agent.
 
 /// Pull in session support.
-use crate::session::{ExecutionEnvironment, Session};
-
+use crate::{
+    session::{ExecutionEnvironment, Session},
+    shell::Shell,
+};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use oi_kit_agent::{
@@ -12,6 +14,7 @@ use oi_kit_agent::{
     inference::{InferenceEffect, InferenceRequestPreparer, InferenceRunner, PreparedInferenceRequest},
     machine::{EffectHandler, SessionLoader, StateMachine, Step},
     operation::{Emitter, InferenceInput, MachineEffect},
+    tool::ToolOperation,
 };
 use oi_kit_providers::{
     base::Provider,
@@ -196,6 +199,9 @@ impl<S: Sinker> SessionLoader<Session> for Runtime<S> {
 
 /// This is a core part of prepping the runtime,
 /// but also should likely be extensible.
+///
+/// Knowledge of the specific tools should be extracted to main.
+/// Each tool should likely provide its own handler or something.
 fn agent(
      provider: Arc<dyn Provider>,
      model: ModelConfig,
@@ -204,10 +210,13 @@ fn agent(
 ) -> StateMachine<'static, Session, Effect> {
     StateMachine::new(
         vec![
+            Step::Operation(Arc::new(
+                ToolOperation::<Session>::new().with_async_tool::<Shell>(),
+            )),
             Step::Inference(Arc::new(
                 InferenceRunner::<Session, Effect>::new(provider, model)
                     .with_request_preparer(request_context),
-        )),
+            )),
         ],
         cancel,
     )

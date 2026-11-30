@@ -33,7 +33,10 @@ use oi_kit_providers::{
     },
     model::ModelConfig,
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use uuid::Uuid;
 
 /// Capture some of the more mutable data and align with some traits.
@@ -42,6 +45,8 @@ use uuid::Uuid;
 pub struct Session {
     /// Record the session and enable [MachineSession] use.
     conversation: Conversation,
+    /// Track the current working directory.
+    pub cwd: PathBuf,
     /// Record the identifier for the execution (to support [MachineSession]).
     pub id: String,
 }
@@ -62,6 +67,10 @@ impl Session {
 ///
 /// The provide will use a dynamic reference to match
 /// signatures in oi-kit
+///
+/// Many of the original ideas behind how responsibilities
+/// would be divied up may not fit within oi-kit expectations -
+/// so that should all be revisited at some point.
 pub struct ExecutionEnvironment {
     /// Record the model configuration used for the session.
     model_config: ModelConfig,
@@ -74,13 +83,14 @@ pub struct ExecutionEnvironment {
 impl ExecutionEnvironment {
     /// Initialize a session for the current environment,
     /// using the provided `provider` and `model_config` for inference.
-    pub fn start_session<P: Provider + 'static>(provider: P, model_config: ModelConfig) -> Self {
+    pub fn start_session<P: Provider + 'static>(provider: P, model_config: ModelConfig, cwd: PathBuf) -> Self {
         let id = Uuid::new_v4().to_string();
         ExecutionEnvironment {
             model_config,
             provider: Arc::new(provider),
             session: Arc::new(Mutex::new(Session {
                 conversation: Conversation::empty(),
+                cwd,
                 id,
             })),
         }
