@@ -42,14 +42,14 @@ impl MessageStringifier for SimpleStringifier {
 /// Produce Messages from assistant responses.
 pub trait ResponseMessagifier: Send + Sync {
     /// Produce zero or more messages from the `response_string`.
-    fn messagify(&self, response_string: String) -> Vec<Message>;
+    fn messagify(&self, response_string: String) -> Result<Vec<Message>>;
 }
 
 /// Provide a messagifier which just returns the response as a message.
 pub struct SimpleMessagifier;
 impl ResponseMessagifier for SimpleMessagifier {
-    fn messagify(&self, response_string: String) -> Vec<Message> {
-        vec![Message::user().with_text(response_string)]
+    fn messagify(&self, response_string: String) -> Result<Vec<Message>> {
+        Ok(vec![Message::user().with_text(response_string)])
     }
 }
 
@@ -111,7 +111,7 @@ impl<'a, S: MessageStringifier> GenerationRequest<'a, S> {
 /// into a different modeule, and this serves to provide
 /// desired directionality.
 pub trait Generator: Send + Sync {
-    fn generate<S: MessageStringifier>(&self, request: GenerationRequest<S>) -> Result<()>;
+    fn generate<S: MessageStringifier>(&self, request: GenerationRequest<S>) -> Result<(), ProviderError>;
 }
 
 /// Define the DelegatingProvider struct.
@@ -164,7 +164,16 @@ impl<G: Generator + 'static> Provider for DelegatingProvider<G> {
                     tx: &tx,
                     system_prompt
                 };
-                let _ = generator.generate(request);
+                let result = generator.generate(request);
+                if let Err(err) = result {
+                    let msg = match &err {
+                        ProviderError::ExecutionError(s) => s.as_str(),
+                        ProviderError::ContextLengthExceeded(s) => s.as_str(),
+                        _ => "unknown error",
+                    };
+                    eprintln!("{msg}");
+                    let _ = tx.blocking_send(Err(err));
+                }
             });
         });
         Ok(Box::pin(try_stream! {

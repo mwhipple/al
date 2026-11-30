@@ -15,9 +15,11 @@ llama-cpp-2 = { version = "0.1" }
 oi-kit-agent = { version = "0.1.0-alpha.15" }
 oi-kit-providers = { version = "0.1.0-alpha.15" }
 oi-kit-provider-types = { version = "0.1.0-alpha.15" }
+regex = { version = "1.13" }
 rmcp = { version = "3.10" }
-schemars = { version = "1.2.3" }
+schemars = { version = "1.2" }
 serde = { version = "1" }
+serde_json = { version = "1" }
 tokio = { version = "1.54" }
 tokio-util = { version = "0.7" }
 uuid = { version = "1", features = ["v4"] }

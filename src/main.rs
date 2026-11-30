@@ -51,6 +51,7 @@ use std::env;
 use tokio_util::sync::CancellationToken;
 
 mod cfg;
+mod chatml;
 mod cli;
 mod hf;
 mod delegating_provider;
@@ -81,7 +82,7 @@ async fn main() -> Result<()> {
         model_path,
         cfg.context_size(),
         false,
-        delegating_provider::SimpleMessagifier,
+        chatml::ChatMLMessagifier,
     )?;
 
     let provider = delegating_provider::DelegatingProvider::create("Test", generator);

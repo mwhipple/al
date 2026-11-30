@@ -117,26 +117,27 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
         let mut decoder = encoding_rs::UTF_8.new_decoder();
         let vocab = self.model.vocab();
         // Pull in max_output from inference_engine.rs
+        let mut collected_string = String::new();
         for _ in 0..1_000_000 {
             let token = sampler.sample(&ctx, -1);
             sampler.accept(token);
 
-            // Maybe this isn't working?
             if vocab.is_eog(token) {
+                // That this is blocking can apparently cause crashes...
+                // This should be encoded in the signatures for design time safety.
+                let messages = self.messagifier.messagify(collected_string)?;
+                for msg in messages {
+                    tx.blocking_send(Ok((Some(msg), None)))?;
+                }
                 break;
             }
 
             // Define what "piece" means here...maybe just a generic term for response part.
             let piece = vocab.token_to_piece(token, true, None);
             // Parsing the stream seems potentially useful...though that's not yet substantiated.
-            let mut output_string = String::with_capacity(decoder.max_utf8_buffer_length(piece.len()).unwrap());
-            let (_, _, _) = decoder.decode_to_string(&piece, &mut output_string, false);
-            let messages = self.messagifier.messagify(output_string);
-            // That this is blocking can apparently cause crashes...
-            // This should be encoded in the signatures for design time safety.
-            for msg in messages {
-                tx.blocking_send(Ok((Some(msg), None)))?;
-            }
+            let mut piece_string = String::with_capacity(decoder.max_utf8_buffer_length(piece.len()).unwrap());
+            let (_, _, _) = decoder.decode_to_string(&piece, &mut piece_string, false);
+            collected_string.push_str(&piece_string);
 
             let next_tokens = [token];
             let mut next_batch = LlamaBatch::get_one(&next_tokens)
@@ -163,7 +164,7 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
 /// Generation follows a pattern of prefilling the context,
 /// then iteratively processing that context.
 impl<M: ResponseMessagifier> Generator for LlamaCppGenerator<M> {
-    fn generate<S: MessageStringifier>(&self, request: GenerationRequest<S>) -> Result<()> {
+    fn generate<S: MessageStringifier>(&self, request: GenerationRequest<S>) -> Result<(), ProviderError> {
         let tokens = self.tokenize_request(&request);
         let ctx = self.create_and_prefill_context(tokens)?;
         Ok(self.generation_loop(ctx, request.tx)?)

@@ -15,6 +15,7 @@ use oi_kit_agent::{
     machine::{EffectHandler, SessionLoader, StateMachine, Step},
     operation::{Emitter, InferenceInput, MachineEffect},
     tool::ToolOperation,
+    unhandled_tool_calls::UnhandledToolCallsOperation,
 };
 use oi_kit_providers::{
     base::Provider,
@@ -140,7 +141,7 @@ impl<S: Sinker> Runtime<S> {
     }
 
     /// Accept `prompt` text and process it as a user message.
-    pub async fn process_from_user(&mut self, prompt: &str) -> Result<()> {
+    pub async fn process_from_user(&mut self, prompt: &str) -> Result<Session> {
         let msg = Message::user().with_text(prompt);
         self.exec.session().lock().unwrap().append_message(msg);
 
@@ -149,10 +150,10 @@ impl<S: Sinker> Runtime<S> {
         let sink = self.sinker.sink(rx);
         let id = self.session_snapshot().id;
         let machine = agent(self.exec.provider(), self.exec.model_config(), self.cancel.clone(), self.request_context.clone());
-        let _result = machine.run(self, &id, &emitter).await;
+        let result = machine.run(self, &id, &emitter).await;
         drop(emitter);
         let _ = sink.await?;
-        Ok(())
+        Ok(result?)
     }
 }
 
@@ -162,7 +163,7 @@ impl<S: Sinker> Runtime<S> {
 /// can inform initial guards but not subsequent operations.
 #[async_trait]
 impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
-    /// Reocrd received messages.
+    /// Record received messages.
     async fn apply_effects(
         &self,
         session: &Session,
@@ -214,6 +215,7 @@ fn agent(
             Step::Operation(Arc::new(
                 ToolOperation::<Session>::new().with_async_tool::<Shell>(),
             )),
+            Step::Operation(Arc::new(UnhandledToolCallsOperation::new())),
             Step::Inference(Arc::new(
                 InferenceRunner::<Session, Effect>::new(provider, model)
                     .with_request_preparer(request_context),
