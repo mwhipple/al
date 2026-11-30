@@ -81,6 +81,7 @@ async fn main() -> Result<()> {
         model_path,
         cfg.context_size(),
         false,
+        delegating_provider::SimpleMessagifier,
     )?;
 
     let provider = delegating_provider::DelegatingProvider::create("Test", generator);

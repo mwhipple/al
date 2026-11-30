@@ -87,7 +87,8 @@ impl InferenceEffect for Effect {
 }
 /// Support use with a [StateMachine].
 ///
-/// This is unforuntate ex-post-facto validation :(.
+/// This is unforuntate ex-post-facto validation -
+/// rant available at www.mattwhipple.com
 impl MachineEffect for Effect {
     fn ensure_message_ids(&mut self) {
         if let Self::Message(message) = self {

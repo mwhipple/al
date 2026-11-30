@@ -35,7 +35,21 @@ impl MessageStringifier for SimpleStringifier {
     fn stringify(&self, req: &GenerationRequest<SimpleStringifier>) -> String {
         let mut output = vec![format!("SYSTEM: {}\n{}\nEND OF SYSTEM PROMPT", req.system_prompt, tools_prompt(req.tools))];
         output.extend(req.messages.iter().map(Message::as_concat_text));
-        output.join("\n");
+        output.join("\n")
+    }
+}
+
+/// Produce Messages from assistant responses.
+pub trait ResponseMessagifier: Send + Sync {
+    /// Produce zero or more messages from the `response_string`.
+    fn messagify(&self, response_string: String) -> Vec<Message>;
+}
+
+/// Provide a messagifier which just returns the response as a message.
+pub struct SimpleMessagifier;
+impl ResponseMessagifier for SimpleMessagifier {
+    fn messagify(&self, response_string: String) -> Vec<Message> {
+        vec![Message::user().with_text(response_string)]
     }
 }
 

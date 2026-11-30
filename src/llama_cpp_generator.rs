@@ -14,6 +14,7 @@ use crate::delegating_provider::{
     GenerationRequest,
     Generator,
     MessageStringifier,
+    ResponseMessagifier,
 };
 
 use anyhow::Result;
@@ -46,7 +47,7 @@ use std::{
 use tokio::sync::mpsc::Sender;
 
 /// Enable interactions with (a configured) llama.cpp model.
-pub struct LlamaCppGenerator {
+pub struct LlamaCppGenerator<M: ResponseMessagifier> {
     /// Store the backend for llama.cpp.
     ///
     /// I need to precisely identify what this is, but my initial
@@ -54,10 +55,12 @@ pub struct LlamaCppGenerator {
     backend: LlamaBackend,
     /// Define the configuration that will be applied to created contexts.
     ctx_params: LlamaContextParams,
+    ///
+    messagifier: M,
     /// Reference a loaded model.
     model: LlamaModel,
 }
-impl LlamaCppGenerator {
+impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
 
     /// Initialize the generator for accepting requests.
     ///
@@ -69,13 +72,14 @@ impl LlamaCppGenerator {
         model_path: PathBuf,
         context_size: Option<NonZero<u32>>,
         verbose: bool,
+        messagifier: M,
     ) -> Result<Self> {
         llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(verbose));
         let model_params = LlamaModelParams::default();
         let backend = LlamaBackend::init()?;
         let model = LlamaModel::load_from_file(&backend, model_path, &model_params)?;
         let ctx_params = LlamaContextParams::default().with_n_ctx(context_size);
-        Ok(LlamaCppGenerator { backend, model, ctx_params })
+        Ok(LlamaCppGenerator { backend, model, ctx_params, messagifier })
     }
 
     /// Apply [tokenization] to  `request`.
@@ -127,10 +131,12 @@ impl LlamaCppGenerator {
             // Parsing the stream seems potentially useful...though that's not yet substantiated.
             let mut output_string = String::with_capacity(decoder.max_utf8_buffer_length(piece.len()).unwrap());
             let (_, _, _) = decoder.decode_to_string(&piece, &mut output_string, false);
-            let message = Message::user().with_text(output_string);
+            let messages = self.messagifier.messagify(output_string);
             // That this is blocking can apparently cause crashes...
             // This should be encoded in the signatures for design time safety.
-            tx.blocking_send(Ok((Some(message), None)))?;
+            for msg in messages {
+                tx.blocking_send(Ok((Some(msg), None)))?;
+            }
 
             let next_tokens = [token];
             let mut next_batch = LlamaBatch::get_one(&next_tokens)
@@ -156,7 +162,7 @@ impl LlamaCppGenerator {
 
 /// Generation follows a pattern of prefilling the context,
 /// then iteratively processing that context.
-impl Generator for LlamaCppGenerator {
+impl<M: ResponseMessagifier> Generator for LlamaCppGenerator<M> {
     fn generate<S: MessageStringifier>(&self, request: GenerationRequest<S>) -> Result<()> {
         let tokens = self.tokenize_request(&request);
         let ctx = self.create_and_prefill_context(tokens)?;
