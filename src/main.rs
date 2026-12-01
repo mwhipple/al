@@ -39,6 +39,12 @@
 //! but to mirror the theft sources, and also given that it
 //! it seems to somewhat be a de facto standard in the Rust world.
 //!
+//! ## Usage Guidance
+//!
+//! This project makes use of
+//! [env_logger](https://docs.rs/env_logger/latest/env_logger/index.html),
+//! so more feedback will be produced by setting `RUST_LOG` to debug (or trace).
+//!
 //! [llama.cpp]: https://llama-cpp.com/
 //! [llama-cpp-rs]: https://github.com/utilityai/llama-cpp-rs
 //! [ngrc]: https://github.com/jamadeo/ngrc
@@ -70,6 +76,8 @@ mod shell;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    env_logger::init();
+
     let cfg_path = env::var("AL_CONFIG_FILE").context("AL_CONFIG_FILE must be set in the environment")?;
     let cfg = cfg::Config::from_path(cfg_path)?;
     let model_info = cfg.model_info();

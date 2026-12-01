@@ -2,7 +2,8 @@
 
 use crate::delegating_provider::ResponseMessagifier;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use log::{debug, error};
 use oi_kit_providers::conversation::message::Message;
 use rmcp::model::CallToolRequestParams;
 use regex::regex;
@@ -35,12 +36,19 @@ impl ResponseMessagifier for ChatMLMessagifier {
             return Ok(vec![]);
         };
         let Some(caps) = tool_call_re.captures(&response_string) else {
+            debug!("No tool call detected");
             return Ok(vec![Message::user().with_text(response_string)]);
         };
         let mut messages = vec![];
         messages.extend(self.messagify(caps["pre"].to_string())?);
+        debug!("Parsing tool call");
+        let call = &caps["call"];
         let call_id = Uuid::new_v4().to_string();
-        let tool_call: ToolCall = serde_json::from_str(&caps["call"])?;
+        let tool_call: ToolCall = serde_json::from_str(call)
+            .with_context(|| {
+                error!("Failure parsing tool call:\n {}", call);
+                "Failure parsing tool call"
+            })?;
         messages.push(Message::assistant().with_tool_request(
             call_id,
             Ok(CallToolRequestParams::new(tool_call.name).with_arguments(tool_call.arguments)),

@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
+use log::debug;
 use oi_kit_agent::{
     events::AgentEvent,
     inference::{InferenceEffect, InferenceRequestPreparer, InferenceRunner, PreparedInferenceRequest},
@@ -142,6 +143,7 @@ impl<S: Sinker> Runtime<S> {
 
     /// Accept `prompt` text and process it as a user message.
     pub async fn process_from_user(&mut self, prompt: &str) -> Result<Session> {
+        debug!("Processing...");
         let msg = Message::user().with_text(prompt);
         self.exec.session().lock().unwrap().append_message(msg);
 
@@ -170,6 +172,7 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
         effects: &mut [Effect],
         _: &Emitter,
     ) -> Result<()> {
+        debug!("StateMachine: Effects Handling");
         if session.id != self.exec.session().lock().unwrap().id {
             bail!("effects belong to a different session");
         }
@@ -191,6 +194,7 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
 #[async_trait]
 impl<S: Sinker> SessionLoader<Session> for Runtime<S> {
     async fn load(&self, id: &str) -> Result<Session> {
+        debug!("StateMachine: Session Loaded");
         let session = self.session_snapshot();
         match session.id == id {
             true => Ok(session),

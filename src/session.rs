@@ -24,6 +24,7 @@
 //! significant and should be kept in decent shape.
 //!
 //! This module is locally a leaf.
+use log::{debug, trace};
 use oi_kit_agent::machine::MachineSession;
 use oi_kit_providers::{
     base::Provider,
@@ -53,7 +54,9 @@ pub struct Session {
 impl Session {
     /// Apply the provided `message` to the session.
     pub fn append_message(&mut self, message: Message) {
+        debug!("Appending to session {:?}", message);
         self.conversation.push(message.with_generated_id_if_missing());
+        trace!("Conversation:\n {:?}", &self.conversation);
     }
 }
 
@@ -118,6 +121,7 @@ impl MachineSession for Session {
         &self.id
     }
     fn conversation(&self) -> Option<&Conversation> {
+        debug!("Accessing conversation");
         Some(&self.conversation)
     }
 }

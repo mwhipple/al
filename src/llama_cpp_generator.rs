@@ -17,15 +17,7 @@ use crate::delegating_provider::{
     ResponseMessagifier,
 };
 
-use anyhow::Result;
-use oi_kit_provider_types::{
-    conversation::{
-        message::Message,
-        token_usage::ProviderUsage,
-    },
-    errors::ProviderError,
-};
-
+use anyhow::{Context, Result};
 use llama_cpp_2::{
     llama_backend::LlamaBackend,
     context::{
@@ -39,6 +31,14 @@ use llama_cpp_2::{
     },
     sampling::LlamaSampler,
     token::LlamaToken,
+};
+use log::debug;
+use oi_kit_provider_types::{
+    conversation::{
+        message::Message,
+        token_usage::ProviderUsage,
+    },
+    errors::ProviderError,
 };
 use std::{
     num::NonZero,
@@ -123,11 +123,13 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
             sampler.accept(token);
 
             if vocab.is_eog(token) {
+                debug!("Detected end of generation");
                 // That this is blocking can apparently cause crashes...
                 // This should be encoded in the signatures for design time safety.
-                let messages = self.messagifier.messagify(collected_string)?;
+                let messages = self.messagifier.messagify(collected_string)
+                    .context("Messagification failure")?;
                 for msg in messages {
-                    tx.blocking_send(Ok((Some(msg), None)))?;
+                    tx.blocking_send(Ok((Some(msg), None))).context("Could not emit through Sender")?;
                 }
                 break;
             }
