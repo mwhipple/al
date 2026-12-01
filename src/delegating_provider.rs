@@ -26,17 +26,18 @@ use tokio::sync::mpsc::Sender;
 ///
 /// This can provide some conventions such as OpenAI formatting.
 /// see lib.rs in oi-kit local.
-pub trait MessageStringifier {
-    fn stringify(&self, req: &GenerationRequest<Self>) -> String where Self: Sized;
+pub trait MessageStringifier: Send + Sync + Clone {
+    fn stringify(&self, req: &GenerationRequest<Self>) -> Result<String> where Self: Sized;
 }
 
 /// Provide a base stringifier that produces text with minimal formatting.
+#[derive(Clone)]
 struct SimpleStringifier;
 impl MessageStringifier for SimpleStringifier {
-    fn stringify(&self, req: &GenerationRequest<SimpleStringifier>) -> String {
+    fn stringify(&self, req: &GenerationRequest<SimpleStringifier>) -> Result<String> {
         let mut output = vec![format!("SYSTEM: {}\n{}\nEND OF SYSTEM PROMPT", req.system_prompt, tools_prompt(req.tools))];
         output.extend(req.messages.iter().map(Message::as_concat_text));
-        output.join("\n")
+        Ok(output.join("\n"))
     }
 }
 
@@ -62,7 +63,7 @@ Request tool calls using ChatML conventions with the command invocation represen
 "#;
 
 /// Produce prompt text for the available tools.
-fn tools_prompt(tools: &[Tool]) -> String {
+pub fn tools_prompt(tools: &[Tool]) -> String {
     match tools.is_empty() {
         true => "".to_string(),
         false => format!("{}, You have access to the following tools: {}",
@@ -84,19 +85,19 @@ fn tool_descriptor(tool: &Tool) -> String {
 /// but some of the configuration details such as serialization.
 pub struct GenerationRequest<'a, S: MessageStringifier> {
     /// Provide the context messages.
-    messages: &'a [Message],
+    pub messages: &'a [Message],
     /// Provide the strategy through which messages will be serialized to text.
-    stringifier: S,
+    stringifier: &'a S,
     /// Provide the system prompt.
-    system_prompt: String,
+    pub system_prompt: String,
     /// Store tools to advertise for use.
-    tools: &'a [Tool],
+    pub tools: &'a [Tool],
     /// Store the sender through which responses should be emitted.
     pub tx: &'a Sender<Result<(Option<Message>, Option<ProviderUsage>), ProviderError>>,
 }
 impl<'a, S: MessageStringifier> GenerationRequest<'a, S> {
     /// Produce the string representatino of this request.
-    pub fn message_string(&self) -> String {
+    pub fn message_string(&self) -> Result<String> {
         self.stringifier.stringify(self)
     }
 }
@@ -119,21 +120,23 @@ pub trait Generator: Send + Sync {
 ///
 /// This should evolve to provide general template style behavior,
 /// where specifics are delegated to the struct members.
-pub struct DelegatingProvider<G: Generator> {
+pub struct DelegatingProvider<G: Generator, S: MessageStringifier> {
     /// Name the provider for use in any analysis.
     pub name: String,
     /// Store the generator that will handle the inference requests.
     generator: Arc<G>,
+    /// Store the stringifier to serialize messages.
+    stringifier: S,
 }
-impl<G: Generator> DelegatingProvider<G> {
+impl<G: Generator, S: MessageStringifier> DelegatingProvider<G, S> {
     /// Instantiate a provider with the provided `name` and `generator`.
-    pub fn create(name: &str, generator: G) -> Self {
-        DelegatingProvider{name: name.to_string(), generator: Arc::new(generator)}
+    pub fn create(name: &str, generator: G, stringifier: S) -> Self {
+        DelegatingProvider{name: name.to_string(), generator: Arc::new(generator), stringifier}
     }
 }
 
 #[async_trait]
-impl<G: Generator + 'static> Provider for DelegatingProvider<G> {
+impl<G: Generator + 'static, S: MessageStringifier + 'static> Provider for DelegatingProvider<G, S> {
     /// Return the stored name.
     fn get_name(&self) -> &str {
         &self.name
@@ -158,11 +161,12 @@ impl<G: Generator + 'static> Provider for DelegatingProvider<G> {
         trace!("Messages: {:?}", messages);
         let tools = tools.to_vec();
         let system_prompt = system.to_string();
+        let stringifier = self.stringifier.clone();
         tokio::spawn(async move {
             tokio::task::spawn_blocking(move || {
                 let request = GenerationRequest{
                     messages: &messages,
-                    stringifier: SimpleStringifier,
+                    stringifier: &stringifier,
                     tools: &tools,
                     tx: &tx,
                     system_prompt

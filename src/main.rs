@@ -62,6 +62,7 @@ mod cli;
 mod hf;
 mod delegating_provider;
 mod llama_cpp_generator;
+mod llama_template;
 mod runtime;
 mod session;
 mod shell;
@@ -92,8 +93,8 @@ async fn main() -> Result<()> {
         false,
         chatml::ChatMLMessagifier,
     )?;
-
-    let provider = delegating_provider::DelegatingProvider::create("Test", generator);
+    let stringifier = llama_template::LlamaCppStringifier::init(generator.model.clone())?;
+    let provider = delegating_provider::DelegatingProvider::create("Test", generator, stringifier);
 
     let runtime = runtime::Runtime::create(
         cancel.clone(),

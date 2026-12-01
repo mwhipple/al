@@ -32,7 +32,7 @@ use llama_cpp_2::{
     sampling::LlamaSampler,
     token::LlamaToken,
 };
-use log::debug;
+use log::{debug, trace};
 use oi_kit_provider_types::{
     conversation::{
         message::Message,
@@ -43,6 +43,7 @@ use oi_kit_provider_types::{
 use std::{
     num::NonZero,
     path::PathBuf,
+    sync::Arc,
 };
 use tokio::sync::mpsc::Sender;
 
@@ -58,7 +59,7 @@ pub struct LlamaCppGenerator<M: ResponseMessagifier> {
     ///
     messagifier: M,
     /// Reference a loaded model.
-    model: LlamaModel,
+    pub model: Arc<LlamaModel>,
 }
 impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
 
@@ -79,14 +80,14 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
         let backend = LlamaBackend::init()?;
         let model = LlamaModel::load_from_file(&backend, model_path, &model_params)?;
         let ctx_params = LlamaContextParams::default().with_n_ctx(context_size);
-        Ok(LlamaCppGenerator { backend, model, ctx_params, messagifier })
+        Ok(LlamaCppGenerator { backend, model: Arc::new(model), ctx_params, messagifier })
     }
 
-    /// Apply [tokenization] to  `request`.
+    /// Apply [tokenization] to  `input`.
     ///
     /// [tokenization]: https://github.com/mwhipple/al/discussions/13
-    fn tokenize_request<S: MessageStringifier>(&self, request: &GenerationRequest<S>) -> Vec<LlamaToken> {
-        self.model.vocab().tokenize(request.message_string().as_bytes(), true, true)
+    fn tokenize(&self, input: &str) -> Vec<LlamaToken> {
+        self.model.vocab().tokenize(input.as_bytes(), true, true)
     }
 
     /// Produce a context which is populated with prefilled tokens.
@@ -167,7 +168,9 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
 /// then iteratively processing that context.
 impl<M: ResponseMessagifier> Generator for LlamaCppGenerator<M> {
     fn generate<S: MessageStringifier>(&self, request: GenerationRequest<S>) -> Result<(), ProviderError> {
-        let tokens = self.tokenize_request(&request);
+        let msg_string = request.message_string()?;
+        trace!("Sending message {}", msg_string);
+        let tokens = self.tokenize(&msg_string);
         let ctx = self.create_and_prefill_context(tokens)?;
         Ok(self.generation_loop(ctx, request.tx)?)
     }
