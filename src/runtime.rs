@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
-use log::debug;
+use log::{debug, info};
 use oi_kit_agent::{
     events::AgentEvent,
     inference::{InferenceEffect, InferenceRequestPreparer, InferenceRunner, PreparedInferenceRequest},
@@ -69,6 +69,7 @@ impl InferenceRequestPreparer<Session> for RequestContext {
 /// (and satsifies corresponding type constraints).
 /// Thisre's some supporting documentation here:
 /// <https://goose-docs.ai/docs/oi-kit/concepts/state-machine>
+#[derive(Debug)]
 pub enum Effect {
     /// Represent a message within a conversation.
     Message(Message),
@@ -143,7 +144,7 @@ impl<S: Sinker> Runtime<S> {
 
     /// Accept `prompt` text and process it as a user message.
     pub async fn process_from_user(&mut self, prompt: &str) -> Result<Session> {
-        debug!("Processing...");
+        debug!("Processing input");
         let msg = Message::user().with_text(prompt);
         self.exec.session().lock().unwrap().append_message(msg);
 
@@ -183,7 +184,9 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
                 Effect::Message(message) => {
                         session.lock().unwrap().append_message(message.clone());
                 },
-                _ => {},
+                _ => {
+                    info!("Received effect: {:?}", effect);
+                },
             }
         }
         Ok(())

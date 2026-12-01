@@ -37,7 +37,7 @@ impl ResponseMessagifier for ChatMLMessagifier {
         };
         let Some(caps) = tool_call_re.captures(&response_string) else {
             debug!("No tool call detected");
-            return Ok(vec![Message::user().with_text(response_string)]);
+            return Ok(vec![Message::assistant().with_text(response_string)]);
         };
         let mut messages = vec![];
         messages.extend(self.messagify(caps["pre"].to_string())?);

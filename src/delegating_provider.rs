@@ -178,7 +178,7 @@ impl<G: Generator + 'static, S: MessageStringifier + 'static> Provider for Deleg
                         ProviderError::ContextLengthExceeded(s) => s.as_str(),
                         _ => "unknown error",
                     };
-                    eprintln!("{msg}");
+                    eprintln!("Error: {msg}");
                     let _ = tx.blocking_send(Err(err));
                 }
             });

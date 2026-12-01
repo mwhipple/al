@@ -34,6 +34,7 @@
 //! terms may be used, such as [Rendererer] below.
 use crate::runtime::{Runtime, Sinker};
 
+use log::debug;
 use oi_kit_providers::conversation::message::MessageContent;
 use oi_kit_agent::events::AgentEvent;
 use std::io::{self, BufRead, Write, Error};
@@ -79,7 +80,8 @@ pub async fn cli_input<S:Sinker>(
     Ok(())
 }
 
-/// Allow idle Ctrl-C exit without blocking the stdin task.
+/// Spawn to provide more controlled handling of interrupts
+/// to allow exiting without blocking the stdin task.
 ///
 /// Only one line is queued ahead of the current turn.
 fn stdin_lines() -> tokio::sync::mpsc::Receiver<io::Result<String>> {
@@ -107,6 +109,7 @@ impl Sinker for Rendererer {
     ) -> JoinHandle<Result<(), Error>> {
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                debug!("Rendering event");
                 if let AgentEvent::Message(message) = event {
                     for content in message.content {
                         match content {
