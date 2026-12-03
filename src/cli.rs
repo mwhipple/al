@@ -32,12 +32,32 @@
 //! contract is indifferent to how the outputs are used
 //! (e.g., whether they are displayed), but more specific
 //! terms may be used, such as [Rendererer] below.
+//!
+//! ## I/O Conventions
+//!
+//! Streams should be used according to POSIX standards:
+//! <https://pubs.opengroup.org/onlinepubs/9799919799/>
+//!
+//! Any data expecting to pass to and from a typical user
+//! should therefore make use of stdout and stdin respectively.
+//! stderr should be used for ancillary messages or
+//! failure type errors. From another perspective: any text that
+//! fits within a session should use stdin/stdout, and anything
+//! that falls outside of a session (including ungraceful
+//! termination) should use stderr. If some error is handled,
+//! it should likely be translated to an appropriate session message
+//! sent over stdout, but could also be complemented by a
+//! a stderr diagnostic (log) message.
 use crate::runtime::{Runtime, Sinker};
 
-use log::debug;
+use anyhow::Result;
+use log::{debug, info, warn, error};
 use oi_kit_providers::conversation::message::MessageContent;
-use oi_kit_agent::events::AgentEvent;
-use std::io::{self, BufRead, Write, Error};
+use oi_kit_agent::{
+    events::AgentEvent,
+    machine::MachineSession,
+};
+use std::io::{self, BufRead, Error, Write};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -47,13 +67,10 @@ use tokio_util::sync::CancellationToken;
 ///
 /// This currently makes use of standard streams
 /// (which could presumably be redirected).
-///
-/// The specific uses of stdin/stdout/stderr should be
-/// clearly elucidated.
 pub async fn cli_input<S:Sinker>(
     mut runtime: Runtime<S>,
     cancel: CancellationToken,
-) -> Result<(), Error> {
+) -> Result<()> {
     let mut lines = stdin_lines();
     loop {
         if cancel.is_cancelled() {
@@ -61,8 +78,8 @@ pub async fn cli_input<S:Sinker>(
         }
 
         // Retrieve prompt (or cancel).
-        eprint!("\n> ");
-        io::stderr().flush()?;
+        print!("\n> ");
+        io::stdout().flush()?;
         let prompt = match tokio::select! {
             biased; // prefer options in order listed.
             _ = cancel.cancelled() => break,
@@ -75,7 +92,15 @@ pub async fn cli_input<S:Sinker>(
         if prompt.trim().is_empty() {
             continue;
         }
-        let _ = runtime.process_from_user(&prompt).await;
+        let session = runtime.process_from_user(&prompt).await
+            .map_err(anyhow::Error::from)?;
+        if session.conversation().is_some_and(|conv|
+            conv.last().is_some_and(|message|
+                message.error_kind().is_some()
+            )
+        ) {
+            println!("Request failed. Send another message to retry.")
+        }
      }
     Ok(())
 }
@@ -116,10 +141,18 @@ impl Sinker for Rendererer {
                             MessageContent::Text(text) => {
                                 print!("{}", text.text);
                                 io::stdout().flush()?;
-                            }
-                            MessageContent::Error(error) => eprintln!("\n{}", error.message),
-                            MessageContent::SystemNotification(note) => eprintln!("\n{}", note.msg),
-                           _ => {},
+                            },
+                            MessageContent::Error(error) => {
+                                error!("{:?}", error);
+                                println!("\n{}", error.message);
+                            },
+                            MessageContent::SystemNotification(note) => {
+                                info!("Notification: {}", note.msg);
+                                println!("\n{}", note.msg);
+                            },
+                            _ => {
+                                warn!("Unsupported event: {}", content);
+                            },
                         }
                     }
                 }
