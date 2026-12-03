@@ -1,5 +1,28 @@
 //! Support ChatML tool parsing.
-
+//!
+//! This is likely to be generalized to suppor other ChatML
+//! message types.
+//!
+//! A specification for ChatML should be referenced here
+//! (an authoritative source was not readily discoverable,
+//! and given the probablistic output may not be particularly
+//! useful regardless).
+//!
+//! Here ChatML will be treated as loose XML where
+//! elements can be embedded within messages and this
+//! logic will extract known elements using the
+//! enclosing tags `<some_element>...</some_element>`.
+//!
+//! The parsing logic will extract all supported elements
+//! and will produce a vector of parsed messages. The
+//! produced messages will be in the order of the input
+//! text, where any non-empty non-element text will
+//! be represented by a text message, and each supported
+//! element will be parsed based on its type.
+//! (doc with tests to follow).
+//!
+//! This currently only supports `tool_call` elements
+//! where the contents should be JSON encoded [ToolCall]s.
 use crate::delegating_provider::ResponseMessagifier;
 
 use anyhow::{Context, Result};
@@ -14,15 +37,27 @@ use serde_json::{
 };
 use uuid::Uuid;
 
+/// Model a tool call request from the LLM.
+///
+/// This construct is not ChatML specific, but is currently
+/// small enough and overlaps with the tool request logic
+/// that it seems premature to extract for sharing.
+///
+/// Each tool call will also be given a unique identifier
+/// for response correlation.
 #[derive(Deserialize)]
 struct ToolCall {
+    /// The name of the tool to invoke.
     name: String,
+    /// Named parameters to pass to the tool.
+    /// Keep this object simple:
+    /// <https://github.com/mwhipple/al/discussions/36>
     arguments: Map<String, Value>,
 }
 
 /// This will start with some basic regex parsing.
 /// More can likely be shifted to the parser itself,
-/// but this can start with presumed non-greedy matches
+/// This presumes non-greedy matches
 /// which can be applied repeatedly (to capture multiple
 /// calls). This feels like a pretty glaring spot where
 /// tests and benchmarks would be valuable....
