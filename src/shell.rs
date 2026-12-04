@@ -80,7 +80,6 @@ impl AsyncTool<Session> for Shell {
     /// The template for interpretation should be parameterized (path, flags, etc.)
     /// as should the timeout duration
     async fn invoke(session: &Session, input: ShellInput) -> Result<ShellOutput, ErrorData> {
-        eprintln!("\n$ {}", input.command);
         // Is this a fluent interface that could just be assigned?
         let mut command = tokio::process::Command::new("/bin/bash");
         command

@@ -137,7 +137,7 @@ impl Sinker for Rendererer {
     ) -> JoinHandle<Result<(), Error>> {
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                debug!("Rendering event");
+                info!("Rendering event");
                 if let AgentEvent::Message(message) = event {
                     for content in message.content {
                         match content {
@@ -158,6 +158,10 @@ impl Sinker for Rendererer {
                                 info!("Notification: {}", note.msg);
                                 println!("\n{}", note.msg);
                             },
+                            MessageContent::ToolRequest(req) => {
+                                println!("Invoking {:?}", req);
+                            },
+                            MessageContent::ToolResponse(_) => {},
                             _ => {
                                 warn!("Unsupported event: {}", content);
                             },
