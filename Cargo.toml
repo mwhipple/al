@@ -10,6 +10,7 @@ async-trait = { version = "0.1" }
 configparser = { version = "3.3" }
 encoding_rs = { version = "0.8" }
 env_logger = { version = "0.11" }
+futures = { version = "0.3" }
 hf-hub = { version = "1.0" }
 indicatif = { version = "0.18" }
 log = { version = "0.4" }
@@ -22,6 +23,9 @@ rmcp = { version = "3.10" }
 schemars = { version = "1.2" }
 serde = { version = "1" }
 serde_json = { version = "1" }
+serde_yaml = { version = "0.9" }
 tokio = { version = "1.54" }
 tokio-util = { version = "0.7" }
+tracing = { version = "0.1" }
+tracing-futures = { version = "0.2.5" }
 uuid = { version = "1", features = ["v4"] }

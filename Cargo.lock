@@ -85,6 +85,7 @@ dependencies = [
  "configparser",
  "encoding_rs",
  "env_logger",
+ "futures",
  "hf-hub",
  "indicatif",
  "llama-cpp-2",
@@ -97,8 +98,11 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tokio",
  "tokio-util",
+ "tracing",
+ "tracing-futures",
  "uuid",
 ]
 

@@ -4,6 +4,7 @@
 
 /// Pull in session support.
 use crate::{
+    forwarding_inference::ForwardingInference,
     session::{ExecutionEnvironment, Session},
     shell::Shell,
 };
@@ -174,7 +175,7 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
         effects: &mut [Effect],
         _: &Emitter,
     ) -> Result<()> {
-        debug!("StateMachine: Effects Handling");
+        info!("StateMachine: Effects Handling");
         if session.id != self.exec.session().lock().unwrap().id {
             bail!("effects belong to a different session");
         }
@@ -183,7 +184,7 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
         for effect in effects {
             match effect {
                 Effect::Message(message) => {
-                        session.lock().unwrap().append_message(message.clone());
+                    session.lock().unwrap().append_message(message.clone());
                 },
                 _ => {
                     info!("Received effect: {:?}", effect);
@@ -198,7 +199,7 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
 #[async_trait]
 impl<S: Sinker> SessionLoader<Session> for Runtime<S> {
     async fn load(&self, id: &str) -> Result<Session> {
-        debug!("StateMachine: Session Loaded");
+        info!("StateMachine: Session Loaded");
         let session = self.session_snapshot();
         match session.id == id {
             true => Ok(session),
@@ -218,16 +219,18 @@ fn agent(
      cancel: CancellationToken,
      request_context: Arc<RequestContext>,
 ) -> StateMachine<'static, Session, Effect> {
+    let inferrer = InferenceRunner::<Session, Effect>::new(provider, model)
+        .with_request_preparer(request_context);
+    let poker = ForwardingInference::create(inferrer, |c| {
+        !c.last().is_some_and(|m| m.as_concat_text().contains("OVER AND OUT"))
+    });
     StateMachine::new(
         vec![
             Step::Operation(Arc::new(
                 ToolOperation::<Session>::new().with_async_tool::<Shell>(),
             )),
             Step::Operation(Arc::new(UnhandledToolCallsOperation::new())),
-            Step::Inference(Arc::new(
-                InferenceRunner::<Session, Effect>::new(provider, model)
-                    .with_request_preparer(request_context),
-            )),
+            Step::Inference(Arc::new(poker)),
         ],
         cancel,
     )
