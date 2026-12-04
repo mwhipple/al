@@ -51,7 +51,7 @@
 use crate::runtime::{Runtime, Sinker};
 
 use anyhow::Result;
-use log::{debug, info, warn, error};
+use log::{info, warn, error};
 use oi_kit_providers::{
     conversation::message::MessageContent,
 };
@@ -60,7 +60,7 @@ use oi_kit_agent::{
     events::AgentEvent,
     machine::MachineSession,
 };
-use std::io::{self, BufRead, Error, Write};
+use std::io::{self, Error, Read, Write};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -115,12 +115,14 @@ pub async fn cli_input<S:Sinker>(
 fn stdin_lines() -> tokio::sync::mpsc::Receiver<io::Result<String>> {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let failed = line.is_err();
-            if tx.blocking_send(line).is_err() || failed {
-                break;
-            }
-        }
+        let mut input = vec![];
+        let _ = match io::stdin().lock().read_to_end(&mut input) {
+            Err(e) => tx.blocking_send(Err(e)),
+        Ok(_) => match str::from_utf8(&input) {
+                Ok(input_string) => tx.blocking_send(Ok(input_string.to_string())),
+                Err(e) => tx.blocking_send(Err(std::io::Error::other(e))),
+            },
+        };
    });
    rx
 }
