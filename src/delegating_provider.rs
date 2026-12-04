@@ -8,7 +8,7 @@
 use anyhow::Result;
 use async_stream::try_stream;
 use async_trait::async_trait;
-use log::{debug, trace};
+use log::{debug, info, trace};
 use oi_kit_providers::{
     base::{MessageStream, Provider},
     conversation::{
@@ -154,7 +154,7 @@ impl<G: Generator + 'static, S: MessageStringifier + 'static> Provider for Deleg
         messages: &[Message],
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
-        debug!("Streaming request");
+        info!("Streaming request");
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<(Option<Message>, Option<ProviderUsage>), ProviderError>>(32);
         let generator = self.generator.clone();
         let messages = messages.to_vec();
