@@ -19,11 +19,12 @@ use crate::delegating_provider::{
 
 use anyhow::{Context, Result};
 use llama_cpp_2::{
-    llama_backend::LlamaBackend,
+    DecodeError,
     context::{
         LlamaContext,
         params::LlamaContextParams,
     },
+    llama_backend::LlamaBackend,
     llama_batch::LlamaBatch,
     model::{
         LlamaModel,
@@ -77,6 +78,7 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
     ) -> Result<Self> {
         llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(verbose));
         let model_params = LlamaModelParams::default();
+
         let backend = LlamaBackend::init()?;
         let model = LlamaModel::load_from_file(&backend, model_path, &model_params)?;
         let ctx_params = LlamaContextParams::default().with_n_ctx(context_size);
@@ -102,8 +104,7 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
         for chunk in tokens.chunks(n_batch) {
             let mut batch = LlamaBatch::get_one(chunk)
                 .map_err(|e| ProviderError::ExecutionError(format!("Failed to create batch: {}", e)))?;
-            ctx.decode(&mut batch)
-                .map_err(|e| ProviderError::ExecutionError(format!("Failed to create batch: {}", e)))?;
+            ctx.decode(&mut batch).map_err(map_decode_error)?;
         }
 
         Ok(ctx)
@@ -146,7 +147,7 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
             let mut next_batch = LlamaBatch::get_one(&next_tokens)
                 .map_err(|e| ProviderError::ExecutionError(format!("Failed to create batch: {}", e)))?;
             ctx.decode(&mut next_batch)
-                .map_err(|e| ProviderError::ExecutionError(format!("Decode failed: {}", e)))?;
+                .map_err(map_decode_error)?
         }
         Ok(())
     }
@@ -173,5 +174,13 @@ impl<M: ResponseMessagifier> Generator for LlamaCppGenerator<M> {
         let tokens = self.tokenize(&msg_string);
         let ctx = self.create_and_prefill_context(tokens)?;
         Ok(self.generation_loop(ctx, request.tx)?)
+    }
+}
+
+/// Map llama.cpp errors to oi-kit types.
+fn map_decode_error(e: DecodeError) -> ProviderError {
+    match e {
+        DecodeError::NoKvCacheSlot => ProviderError::ContextLengthExceeded("No KVCacheSlot on Decode".to_string()),
+        _ => ProviderError::ExecutionError(format!("Failed to create batch: {:?}", e)),
     }
 }

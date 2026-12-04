@@ -32,7 +32,6 @@ impl MessageStringifier for LlamaCppStringifier {
         let system_prompt = format!("{}\n{}", req.system_prompt, tools_prompt(req.tools));
         let mut msgs = vec![LlamaChatMessage::new("system".to_string(), system_prompt)?];
         for m in req.messages {
-            eprintln!("!!{:?}", m);
             msgs.push(llama_message(m)?);
         }
         Ok(self.model.apply_chat_template(&self.template, &msgs, true)?)

@@ -143,6 +143,7 @@ impl<S: Sinker> Runtime<S> {
     }
 
     /// Accept `prompt` text and process it as a user message.
+    /// This launches the machinery and connects the output.
     pub async fn process_from_user(&mut self, prompt: &str) -> Result<Session> {
         debug!("Processing input");
         let msg = Message::user().with_text(prompt);

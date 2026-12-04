@@ -52,7 +52,10 @@ use crate::runtime::{Runtime, Sinker};
 
 use anyhow::Result;
 use log::{debug, info, warn, error};
-use oi_kit_providers::conversation::message::MessageContent;
+use oi_kit_providers::{
+    conversation::message::MessageContent,
+};
+use oi_kit_provider_types::conversation::message::MessageErrorKind;
 use oi_kit_agent::{
     events::AgentEvent,
     machine::MachineSession,
@@ -144,7 +147,12 @@ impl Sinker for Rendererer {
                             },
                             MessageContent::Error(error) => {
                                 error!("{:?}", error);
-                                println!("\n{}", error.message);
+                                    match error.kind {
+                                        MessageErrorKind::ContextLengthExceeded => println!(
+                                            "{}\n\n See: https://github.com/mwhipple/al/discussions/37",
+                                        error.message),
+                                        _ => println!("\n{}", error.message),
+                                    }
                             },
                             MessageContent::SystemNotification(note) => {
                                 info!("Notification: {}", note.msg);
