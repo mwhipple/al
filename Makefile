@@ -3,7 +3,7 @@ CARGO = cargo
 all: check cargo-run
 .PHONY: all
 
-cargo-%: ; $(CARGO) $(*)
+cargo-%: ; $(CARGO) $(*) $(CARGO_CMD_OPTS)
 
-check: cargo-check ;
+check: cargo-check cargo-test ;
 .PHONY: check
