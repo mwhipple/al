@@ -7,13 +7,14 @@ use crate::{
     forwarding_inference::ForwardingInference,
     session::{ExecutionEnvironment, Session},
     shell::Shell,
+    al_inference_runner::InferenceRunner,
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
-use log::{debug, info};
+use log::{debug, info, trace};
 use oi_kit_agent::{
     events::AgentEvent,
-    inference::{InferenceEffect, InferenceRequestPreparer, InferenceRunner, PreparedInferenceRequest},
+    inference::{InferenceEffect, InferenceRequestPreparer, PreparedInferenceRequest},
     machine::{EffectHandler, SessionLoader, StateMachine, Step},
     operation::{Emitter, InferenceInput, MachineEffect},
     tool::ToolOperation,
@@ -52,14 +53,17 @@ impl InferenceRequestPreparer<Session> for RequestContext {
     async fn prepare(
         &self,
         _: &Session,
-        _: &Conversation,
+        conversation: &Conversation,
         input: InferenceInput,
     ) -> Result<PreparedInferenceRequest> {
+        info!("Preparing request");
+        debug!("Convesation length {}", conversation.messages().len());
+        trace!("Conversation {:?}", conversation);
         let system_prompt = self.system_prompt.clone();
         Ok(PreparedInferenceRequest {
             system_prompt,
             tools: input.tools,
-            additional_messages: vec![],
+            additional_messages: vec![], //conversation.messages().clone(),
         })
     }
 }
@@ -184,6 +188,7 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
         for effect in effects {
             match effect {
                 Effect::Message(message) => {
+                    info!("Received message effect");
                     session.lock().unwrap().append_message(message.clone());
                 },
                 _ => {
@@ -222,7 +227,9 @@ fn agent(
     let inferrer = InferenceRunner::<Session, Effect>::new(provider, model)
         .with_request_preparer(request_context);
     let poker = ForwardingInference::create(inferrer, |c| {
-        !c.last().is_some_and(|m| m.as_concat_text().contains("OVER AND OUT"))
+        let result = !c.last().is_some_and(|m| m.as_concat_text().contains("\nOVER AND OUT"));
+        debug!("Apply inference? {}", result);
+        result
     });
     StateMachine::new(
         vec![
