@@ -13,6 +13,7 @@
 //! a better syntax.
 use anyhow::Result;
 use async_trait::async_trait;
+use log::info;
 use oi_kit_agent::{
     inference::InferenceEffect,
     machine::MachineSession,
@@ -82,6 +83,10 @@ impl<S, E, I> Inference<S, E> for ForwardingInference<S, E, I> where
         input: InferenceInput,
         emit: &Emitter,
     ) -> Result<OperationResult<E>> {
-        self.delegate.infer(session, conversation, input, emit).await
+        let result = self.delegate.infer(session, conversation, input, emit).await;
+        if let Ok(OperationResult::NotApplicable) = result {
+            info!("Inference returned not applicable");
+        }
+        result
     }
 }
