@@ -158,12 +158,15 @@ impl<G: Generator + 'static, S: MessageStringifier + 'static> Provider for Deleg
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<(Option<Message>, Option<ProviderUsage>), ProviderError>>(32);
         let generator = self.generator.clone();
         let messages = messages.to_vec();
+        debug!("Messages count: {}", messages.len());
         trace!("Messages: {:?}", messages);
         let tools = tools.to_vec();
         let system_prompt = system.to_string();
         let stringifier = self.stringifier.clone();
         tokio::spawn(async move {
             tokio::task::spawn_blocking(move || {
+                info!("Producing request");
+                trace!("Request with messages: {:?}", messages);
                 let request = GenerationRequest{
                     messages: &messages,
                     stringifier: &stringifier,
