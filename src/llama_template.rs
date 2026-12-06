@@ -11,6 +11,7 @@ use llama_cpp_2::model::{
     LlamaChatTemplate,
     LlamaModel,
 };
+use log::{info, trace};
 use oi_kit_provider_types::conversation::message::MessageContentBlock;
 use oi_kit_providers::conversation::message::Message;
 use rmcp::model::Role;
@@ -34,6 +35,8 @@ impl MessageStringifier for LlamaCppStringifier {
         for m in req.messages {
             msgs.push(llama_message(m)?);
         }
+        info!("Request with {} messages", msgs.len());
+        trace!("Messages\n {:?}", msgs);
         Ok(self.model.apply_chat_template(&self.template, &msgs, true)?)
     }
 
