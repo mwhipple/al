@@ -544,7 +544,7 @@ impl<S: MachineSession, E: InferenceEffect> Inference<S, E> for InferenceRunner<
                 .stream(
                     &model_config,
                     &system_prompt,
-                    conversation_for_provider.messages(),
+                    fixed.messages(),
                     &tools,
                 )
                 .await;

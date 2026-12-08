@@ -12,8 +12,10 @@ use crate::hf;
 
 use anyhow::{anyhow, Result};
 use configparser::ini::Ini;
-use std::num::NonZero;
-use std::path::Path;
+use std::{
+    num::NonZero,
+    path::{Path, PathBuf},
+};
 
 /// Provide access to the current configuration.
 pub struct Config {
@@ -32,6 +34,7 @@ impl Config {
     }
 
     /// Identify the model to use for inference.
+    /// DEPRECATED - externalize resolution
     ///
     /// To start this will just return an [hf::HFModel].
     /// This should be swapped to an enum.
@@ -41,6 +44,10 @@ impl Config {
             repo: self.config.get("model", "repo").unwrap(),
             file: self.config.get("model", "file").unwrap(),
         }
+    }
+
+    pub fn model_path(&self) -> Option<PathBuf> {
+        self.config.get("model", "path").map(PathBuf::from)
     }
 
     /// Return the context size to allocate.

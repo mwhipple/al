@@ -6,7 +6,7 @@
 //!
 //! # Example
 //!
-//! ```rust
+//! ```
 //! use al::cfg_serde::Config;
 //! use std::io::Cursor;
 //!
@@ -18,7 +18,7 @@
 //! context:
 //!   size: 4096
 //! harness:
-//!   system_prompt: "You are a helpful assistant."
+//!   system_prompt: "You are not a helpful assistant."
 //! "#;
 //!
 //! let config = Config::from_reader(Cursor::new(yaml)).unwrap();
@@ -74,6 +74,29 @@ impl Config {
     /// Load configuration from a reader.
     ///
     /// This method takes any type that implements [Read] and parses it as YAML.
+    ///
+    /// # Examples
+    ///
+    /// ## Invalid Content
+    ///
+    /// ```
+    /// use al::cfg_serde::Config;
+    /// use std::io::Cursor;
+    ///
+    /// let yaml = r#"
+    /// model:
+    ///   owner: "user"
+    ///   repo: "model-repo"
+    ///   file: "model.gguf"
+    /// context:
+    ///   size: "not a number"
+    /// harness:
+    ///   system_prompt: "You are a helpful assistant."
+    /// "#;
+    ///
+    /// let result = Config::from_reader(Cursor::new(yaml));
+    /// assert!(result.is_err());
+    /// ```
     pub fn from_reader<R: Read>(reader: R) -> Result<Config> {
         let raw: RawConfig = serde_yaml::from_reader(reader)
             .map_err(|e| anyhow!("Failed to parse YAML configuration: {}", e))?;

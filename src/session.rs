@@ -56,6 +56,7 @@ impl Session {
     pub fn append_message(&mut self, message: Message) {
         debug!("Appending to session {:?}", message);
         self.conversation.push(message.with_generated_id_if_missing());
+        debug!("Conversation length {}", self.conversation.len());
         trace!("Conversation:\n {:?}", &self.conversation);
     }
 }

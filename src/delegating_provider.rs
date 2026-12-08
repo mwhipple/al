@@ -57,10 +57,7 @@ impl ResponseMessagifier for SimpleMessagifier {
 
 /// Define an initial prompt for tool call formatting.
 /// This should be pulled out as a parameter
-const CHATML_CALLING: &str = r#"
-Request tool calls using ChatML conventions with the command invocation represented as JSON.
-    <tool_call>{"name":"some_tool","arguments":{"arg1":"arg_value"}}</tool_call>
-"#;
+const CHATML_CALLING: &str = r#""#;
 
 /// Produce prompt text for the available tools.
 pub fn tools_prompt(tools: &[Tool]) -> String {

@@ -56,7 +56,9 @@ use oi_kit_providers::model::ModelConfig;
 use std::env;
 use tokio_util::sync::CancellationToken;
 
+mod al_inference_runner;
 mod cfg;
+mod cfg_serde;
 mod chatml;
 mod cli;
 mod hf;
@@ -83,7 +85,7 @@ async fn main() -> Result<()> {
     let cfg_path = env::var("AL_CONFIG_FILE").context("AL_CONFIG_FILE must be set in the environment")?;
     let cfg = cfg::Config::from_path(cfg_path)?;
     let model_info = cfg.model_info();
-    let model_path = hf::path_for_hf_model(&model_info).await?;
+    let model_path = cfg.model_path().expect("model.path is required");
 
     let cancel = CancellationToken::new();
 
@@ -91,7 +93,7 @@ async fn main() -> Result<()> {
     let generator = llama_cpp_generator::LlamaCppGenerator::initialize(
         model_path,
         cfg.context_size(),
-        false,
+        true,
         chatml::ChatMLMessagifier,
     )?;
     let stringifier = llama_template::LlamaCppStringifier::init(generator.model.clone())?;

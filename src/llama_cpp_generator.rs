@@ -33,7 +33,7 @@ use llama_cpp_2::{
     sampling::LlamaSampler,
     token::LlamaToken,
 };
-use log::{debug, trace};
+use log::{debug, error, trace};
 use oi_kit_provider_types::{
     conversation::{
         message::Message,
@@ -80,7 +80,10 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
         let model_params = LlamaModelParams::default();
 
         let backend = LlamaBackend::init()?;
-        let model = LlamaModel::load_from_file(&backend, model_path, &model_params)?;
+        debug!("Loading model");
+        let result = LlamaModel::load_from_file(&backend, model_path, &model_params);
+        debug!("Model loaded");
+        let model = result?;
         let ctx_params = LlamaContextParams::default().with_n_ctx(context_size);
         Ok(LlamaCppGenerator { backend, model: Arc::new(model), ctx_params, messagifier })
     }
@@ -103,7 +106,7 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
         let n_batch = ctx.n_batch() as usize;
         for chunk in tokens.chunks(n_batch) {
             let mut batch = LlamaBatch::get_one(chunk)
-                .map_err(|e| ProviderError::ExecutionError(format!("Failed to create batch: {}", e)))?;
+                .map_err(|e| ProviderError::ExecutionError(format!("Failed to initially create batch: {}", e)))?;
             ctx.decode(&mut batch).map_err(map_decode_error)?;
         }
 
@@ -141,11 +144,15 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
             // Parsing the stream seems potentially useful...though that's not yet substantiated.
             let mut piece_string = String::with_capacity(decoder.max_utf8_buffer_length(piece.len()).unwrap());
             let (_, _, _) = decoder.decode_to_string(&piece, &mut piece_string, false);
+//            eprint!("{}", piece_string);
             collected_string.push_str(&piece_string);
 
             let next_tokens = [token];
             let mut next_batch = LlamaBatch::get_one(&next_tokens)
-                .map_err(|e| ProviderError::ExecutionError(format!("Failed to create batch: {}", e)))?;
+                .map_err(|e| {
+                    error!("Error creating batch: {:?}", e);
+                    ProviderError::ExecutionError(format!("Failed to create batch: {}", e))
+                })?;
             ctx.decode(&mut next_batch)
                 .map_err(map_decode_error)?
         }
@@ -158,6 +165,7 @@ impl<M: ResponseMessagifier> LlamaCppGenerator<M> {
     fn sampler(&self) -> LlamaSampler {
         let seed = 1234;
         LlamaSampler::chain_simple([
+            LlamaSampler::temp(0.6),
             LlamaSampler::dist(seed),
             LlamaSampler::greedy(),
         ])
@@ -179,8 +187,10 @@ impl<M: ResponseMessagifier> Generator for LlamaCppGenerator<M> {
 
 /// Map llama.cpp errors to oi-kit types.
 fn map_decode_error(e: DecodeError) -> ProviderError {
+    error!("Decoding Error: {:?}", e);
     match e {
         DecodeError::NoKvCacheSlot => ProviderError::ContextLengthExceeded("No KVCacheSlot on Decode".to_string()),
-        _ => ProviderError::ExecutionError(format!("Failed to create batch: {:?}", e)),
+        DecodeError::NTokensZero => ProviderError::ExecutionError("No tokens in batch".to_string()),
+        DecodeError::Unknown(code) => ProviderError::ExecutionError(format!("Failed to create batch while decoding: {code}")),
     }
 }
