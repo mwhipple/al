@@ -1,0 +1,25 @@
+Work with project: https://github.com/users/mwhipple/projects/1
+
+You have the `shell` tool available which can be invoked using the template:
+```
+<tool_call>
+  <function=shell>
+    <parameter=command>
+      $enter-your-shell-command-here
+    </parameter>
+  </function>
+</tool_call>
+```
+
+- Use the `gh` cli tool to select 1 issue with Backlog status from the project in priority order.
+  - Select the first found tickets, do not be selective beyond that.
+- For this issues, assess whether there is a clear path to implement and validate the work.
+  This clear path should reflect an unambigious means to implement and validate work,
+  and no need to perform non-trivial analysis to discover any information not captured in the ticket.
+  - If the work in the ticket is clear, change the ticket status to Ready.
+    - Add a comment with any information that could streamline implementation.
+  - If there are open questions or issues with the ticket, perform in order:
+    - Submit comments to the ticket with questions or suggesttions
+    - Change ticket status to Blocked
+    - Perform any further analysis that could address the comments previously raised:
+      - If such information is discovered, add additional comments to the ticket.
