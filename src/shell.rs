@@ -61,7 +61,7 @@ impl ToolBase for Shell {
     fn description() -> Option<Cow<'static, str>> {
         Some(r#"Execute a non-interactive Bash command in the project directory.
 Use this to inspect, edit, and test code.
-Commands time out after 120 seconds;
+Commands time out after 600 seconds;
 cwd changes do not persist between calls."#.into())
     }
 }
@@ -88,7 +88,7 @@ impl AsyncTool<Session> for Shell {
             .current_dir(&session.cwd)
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        let output = tokio::time::timeout(Duration::from_secs(120), command.output())
+        let output = tokio::time::timeout(Duration::from_secs(600), command.output())
             .await
             .map_err(|_| ErrorData::internal_error("sheell times out after 120 seconds", None))?
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
