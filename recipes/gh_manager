@@ -1,0 +1,21 @@
+Work with project: https://github.com/users/mwhipple/projects/1
+
+You have the `shell` tool available which can be invoked using the template:
+```
+<tool_call>
+  <function=shell>
+    <parameter=command>
+      $enter-your-shell-command-here
+    </parameter>
+  </function>
+</tool_call>
+```
+
+Use the `gh` cli tool to view the issues in the project.
+
+Perform the action based on the first (and only the first) of the satisfied conditions listed here in order.
+When the status of any single issue has been changed, stop any further work.
+
+- If there are any issues with In progress status, follow the instructions in recipes/gh_implementor
+- If there are any issues with Ready status, follow the instructions in recipes/gh_planner
+- If there are any issues with Backlog status, follow the instructions in recipes/gh_groomer
