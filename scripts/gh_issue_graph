@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+#
+# gh_issue_graph - emit (from, to, type) triples for GitHub issue relationships.
+#
+# Relationships are read through the already authenticated `gh` CLI, so no token
+# handling or HTTP client is needed. Run with --help for the full interface.
+
+set -euo pipefail
+
+PROG="${0##*/}"
+
+# Every connection selection carries an explicit `first`. GitHub rejects a
+# connection with no pagination boundary (MISSING_PAGINATION_BOUNDARIES), so the
+# boundary is never optional here. `parent` is a single Issue rather than a
+# connection and so takes no boundary.
+ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      url
+      number
+      state
+      blockedBy(first: $pageSize) { nodes { url number state } }
+      blocking(first: $pageSize) { nodes { url number state } }
+      parent { url number state }
+      relatesTo(first: $pageSize) { nodes { url number state } }
+      subIssues(first: $pageSize) { nodes { url number state } }
+      trackedIssues(first: $pageSize) { nodes { url number state } }
+      trackedInIssues(first: $pageSize) { nodes { url number state } }
+    }
+  }
+}'
+
+PAGE_SIZE=100
+SEEDS=""
+
+usage() {
+  cat <<'USAGE'
+Usage: gh_issue_graph [options] SEED ...
+
+Emit (from, to, type) triples describing relationships between GitHub issues.
+
+A SEED is OWNER/REPO#NUMBER. Traversal starts at every seed and follows all
+relationships outward until no new issue is discovered, so the output covers the
+complete subgraph that each seed belongs to.
+
+Options:
+  --page-size N       page size for GraphQL connections (1-100, default: 100)
+  -h, --help          show this message
+
+Requires: gh (authenticated) and jq.
+USAGE
+}
+
+die() {
+  echo "$PROG: $*" >&2
+  exit 1
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --page-size)
+      [ $# -ge 2 ] || die "--page-size requires a value"
+      PAGE_SIZE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      while [ $# -gt 0 ]; do
+        SEEDS="$SEEDS $1"
+        shift
+      done
+      ;;
+    -*)
+      die "unknown option: $1"
+      ;;
+    *)
+      SEEDS="$SEEDS $1"
+      shift
+      ;;
+  esac
+done
+
+case "$PAGE_SIZE" in
+  ''|*[!0-9]*) die "--page-size must be an integer: $PAGE_SIZE" ;;
+esac
+if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
+  die "--page-size must be between 1 and 100: $PAGE_SIZE"
+fi
+
+if [ -z "$SEEDS" ]; then
+  usage >&2
+  exit 1
+fi
+
+# Run one GraphQL operation. `gh` exits non-zero on a GraphQL error and prints
+# the message itself; the errors check below catches partial errors that still
+# exit zero.
+graphql() {
+  local q="$1"
+  shift
+  local out err
+  out="$(gh api graphql -f query="$q" "$@")" || die "gh api graphql failed"
+  err="$(printf '%s' "$out" | jq -r 'if .errors then (.errors | map(.message) | join("; ")) else "" end')"
+  [ -z "$err" ] || die "graphql error: $err"
+  printf '%s' "$out"
+}
+
+for seed in $SEEDS; do
+  case "$seed" in
+    *'#'*) ;;
+    *) die "seed must be OWNER/REPO#NUMBER: $seed" ;;
+  esac
+  s_repo="${seed%%\#*}"
+  s_number="${seed##*\#}"
+  case "$s_repo" in
+    */*) ;;
+    *) die "seed must be OWNER/REPO#NUMBER: $seed" ;;
+  esac
+  case "$s_number" in
+    ''|*[!0-9]*) die "seed number must be an integer: $seed" ;;
+  esac
+
+  graphql "$ISSUE_QUERY" \
+    -f owner="${s_repo%%/*}" -f name="${s_repo##*/}" \
+    -F number="$s_number" -F pageSize="$PAGE_SIZE" \
+  | jq -c .
+done
