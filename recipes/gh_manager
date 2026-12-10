@@ -16,6 +16,8 @@ Use the `gh` cli tool to view the issues in the project.
 Perform the action based on the first (and only the first) of the satisfied conditions listed here in order.
 When the status of any single issue has been changed, stop any further work.
 
+- If there are any issues with Blocket status which are blocked by an issue that has been closed, change their status to Backlog
+- Filter to only tickets with the highest priority out of those that are not Blocked.
 - If there are any issues with In progress status, follow the instructions in recipes/gh_implementor
 - If there are any issues with Ready status, follow the instructions in recipes/gh_planner
 - If there are any issues with Backlog status, follow the instructions in recipes/gh_groomer

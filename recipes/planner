@@ -1,0 +1,20 @@
+- Retrieve a ticket with Ready status using the `gh` CLI
+- The ticket should include grooming notes indicating that it is ready for work
+  - If the ticket does not include such notes, change its status to Backlog
+- If the ticket already includes a plan:
+  - Read and address any comments that have been added to the ticket that may alter the plan
+- Otherwise:
+  - Identify a plan for how the work will be done, prodcuing a partitionable step-by-step list of tasks to perform
+    - Each item should be expressive enough to drive its own implementation
+  - Update the ticket with that list as a markdown checklist in a new `# Implementation Plan` section of the main ticket content
+    (appended after any existing content).
+  - After the Implementation Plan has been successfully written, change the ticket status to In progress
+
+Update the issue with drafts of the plan while work is ongoing.
+Each draft should support resuming the process if it is interrupted.
+
+If there is too much uncertainty to confidently develop a clear plan then:
+- create a spike issue in the project with the Backlog status which identifies the uncertainty
+  and any proposed solutions
+- indicate that the current ticket depends on the new ticket
+- change the status of the current ticket to Blocked

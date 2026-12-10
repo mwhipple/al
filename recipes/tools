@@ -1,0 +1,12 @@
+You have the `shell` tool available which can be invoked using the template:
+```
+<tool_call>
+  <function=shell>
+    <parameter=command>
+      $enter-your-shell-command-here
+    </parameter>
+  </function>
+</tool_call>
+```
+Currently this is the ONLY tool supported and must be used by only replacing
+the $enter-your-shell-command here placeholder in the template above.
