@@ -1,0 +1,10 @@
+You have the `shell` tool available which can be invoked using the template:
+```
+<tool_call>
+  <function=shell>
+    <parameter=command>
+      $enter-your-shell-command-here
+    </parameter>
+  </function>
+</tool_call>
+```

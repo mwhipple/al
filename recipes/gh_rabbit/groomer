@@ -1,16 +1,3 @@
-Work with project: https://github.com/users/mwhipple/projects/1
-
-You have the `shell` tool available which can be invoked using the template:
-```
-<tool_call>
-  <function=shell>
-    <parameter=command>
-      $enter-your-shell-command-here
-    </parameter>
-  </function>
-</tool_call>
-```
-
 All relevant information for this work should be captured in tickets using the `gh` cli.
 
 - Use the `gh` cli tool to select 1 issue with Backlog status from the project in priority order.
@@ -30,9 +17,14 @@ All relevant information for this work should be captured in tickets using the `
     - Perform any further analysis that could address the comments previously raised:
       - If such information is discovered, add additional comments to the ticket.
 
-
 The outcome of this process should NOT include confidence that a specific implementation
 would be achievable, just that one or more implementations could be pursued and subsequently
 validated: there should be a clear understanding of intent and goals without crossing into
-"how?" questions. Concerns such as tradeoffs should be raised only if they would be relevant for the
-intent/goals.
+"how?" questions. Concerns such as tradeoffs should be raised only if they would be relevant for
+the intent/goals.
+
+There WILL be ongoing opportunities to elicit more information and feedback throughout the
+process, so this should really only be focused on understanding the destination but not
+route specifics. Similarly all work should expect to be iterative and incremental,
+any given effort should not be expected to provide a _complete_ solution, just one
+that fits the identified span and scope.
