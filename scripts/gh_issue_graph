@@ -92,13 +92,19 @@ Options:
   --page-size N       page size for GraphQL connections (1-100, default: 100)
   -h, --help          show this message
 
-Output is TSV. The first three columns are the triple; the last two record the
-state of each endpoint:
+Output is TSV. The first three columns are the triple; the next two record the
+state of each endpoint and the last records the subgraph the row belongs to:
 
-  from  to  type  from_state  to_state
+  from  to  type  from_state  to_state  component
 
 `from` is the issue whose relationship field was read and `type` is that field
 name, so mirror pairs (blocking / blockedBy) both appear by design.
+
+Rows are grouped by `component`, which numbers the connected components of the
+undirected projection of the edge set. Components are ordered by their lowest
+issue number and rows within one by issue number, because the API offers no
+order-by-number. Issues with no relationships are emitted as singleton
+components, with empty `to` and `type`.
 
 --states selects the enumerated set only and never prunes edges. A closed issue
 reached by traversal is kept with its state recorded, so filtering to open
@@ -358,9 +364,18 @@ while :; do
   done < <(printf '%s\n' "$rec" | jq -r '.relations | .[] | .[] | .url')
 done
 
-# Build the node map and the edge set, then emit TSV. Ordering is imposed here
-# because the API offers no order-by-number.
+# Build the node map and the edge set, group them into connected components,
+# then emit TSV. Ordering is imposed here because the API offers no
+# order-by-number.
 FINAL_JQ='
+  def step($adj; $node; $acc):
+    if $acc[$node] then $acc
+    else
+      ($acc | .[$node] = true) as $a
+      | reduce (($adj[$node] // [])[]) as $n ($a; step($adj; $n; .))
+    end;
+  def reach($adj; $start): (step($adj; $start; {}) | keys);
+
   . as $recs
   | (reduce $recs[] as $r ({}; .[$r.url] = {number: $r.number, state: $r.state})) as $nodes
   | [ $recs[] as $r
@@ -370,14 +385,46 @@ FINAL_JQ='
       | .value[]
       | {from: $r.url, to: .url, type: $type}
     ]
-  | unique_by([.from, .to, .type])
+  | unique_by([.from, .to, .type]) as $edges
+  | ($nodes | keys) as $all
+  | ($edges | map(.from) + map(.to) | unique) as $linked
+  | (reduce $edges[] as $e ({};
+      (.[$e.from] = ((.[$e.from] // []) + [$e.to])
+       | .[$e.to] = ((.[$e.to] // []) + [$e.from])))) as $adj
+  | (reduce ($all | sort_by($nodes[.].number))[] as $n ({seen: {}, comps: []};
+      (if .seen[$n] then .
+       else
+         (reach($adj; $n)) as $comp
+         | {seen: (.seen + ($comp | map({(.): true}) | add)),
+            comps: (.comps + [$comp])}
+       end))) as $grouped
+  | ($grouped.comps | map(sort_by($nodes[.].number))
+                     | sort_by($nodes[.[0]].number)) as $comps
+  | (reduce range(0; ($comps | length)) as $i ({};
+      . + ($comps[$i] | map({(.): ($i + 1)}) | add))) as $comp_of
+  | [ $edges[]
+      | {from: .from, to: .to, type: .type,
+         from_state: ($nodes[.from].state // "?"),
+         to_state: ($nodes[.to].state // "?"),
+         component: $comp_of[.from],
+         sort_from: $nodes[.from].number,
+         sort_to: $nodes[.to].number}
+    ]
+    + [ ($all - $linked)[]
+        | . as $u
+        | {from: $u, to: "", type: "",
+           from_state: ($nodes[$u].state // "?"),
+           to_state: ($nodes[$u].state // "?"),
+           component: $comp_of[$u],
+           sort_from: $nodes[$u].number,
+           sort_to: $nodes[$u].number}
+      ]
+  | sort_by([.component, .sort_from, .sort_to, .from, .to, .type])
   | .[]
-  | [ .from, .to, .type,
-      ($nodes[.from].state // "?"),
-      ($nodes[.to].state // "?") ]
+  | [ .from, .to, .type, .from_state, .to_state, (.component | tostring) ]
   | @tsv
 '
 
-printf '# columns: from\tto\ttype\tfrom_state\tto_state\n'
+printf '# columns: from\tto\ttype\tfrom_state\tto_state\tcomponent\n'
 printf '# excluded relation types: linkedBranches, closedByPullRequestsReferences (they target branches and pull requests, not issues)\n'
 jq -s -r "$FINAL_JQ" < "$RECORDS"
