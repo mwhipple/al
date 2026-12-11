@@ -1,0 +1,436 @@
+#!/usr/bin/env bash
+#
+# gh_issue_graph - emit (from, to, type) triples for GitHub issue relationships.
+#
+# Relationships are read through the already authenticated `gh` CLI, so no token
+# handling or HTTP client is needed. Run with --help for the full interface.
+
+set -euo pipefail
+
+PROG="${0##*/}"
+
+# `parent` is a single Issue rather than a connection.
+CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
+
+ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      url
+      number
+      state
+      blockedBy(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      blocking(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      parent { url number state }
+      relatesTo(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      subIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      trackedIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      trackedInIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+    }
+  }
+}'
+
+# Single-connection query used to walk a connection past its first page. The
+# connection name is substituted from a fixed whitelist, never from user input.
+CONN_QUERY_TEMPLATE='query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      url
+      number
+      state
+      __CONN__(first: $pageSize, after: $after) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+    }
+  }
+}'
+
+# Reshape one issue response into a flat record: the node itself, its relations
+# grouped by field name, and the pagination cursor for each connection.
+NORMALIZE_JQ='
+  .data.repository.issue as $i
+  | {
+      url: $i.url,
+      number: $i.number,
+      state: $i.state,
+      relations: {
+        blockedBy: ($i.blockedBy.nodes // []),
+        blocking: ($i.blocking.nodes // []),
+        parent: (if $i.parent == null then [] else [$i.parent] end),
+        relatesTo: ($i.relatesTo.nodes // []),
+        subIssues: ($i.subIssues.nodes // []),
+        trackedIssues: ($i.trackedIssues.nodes // []),
+        trackedInIssues: ($i.trackedInIssues.nodes // [])
+      },
+      cursors: {
+        blockedBy: ($i.blockedBy.pageInfo // null),
+        blocking: ($i.blocking.pageInfo // null),
+        relatesTo: ($i.relatesTo.pageInfo // null),
+        subIssues: ($i.subIssues.pageInfo // null),
+        trackedIssues: ($i.trackedIssues.pageInfo // null),
+        trackedInIssues: ($i.trackedInIssues.pageInfo // null)
+      }
+    }
+'
+
+REPO=""
+STATES="open,closed"
+PAGE_SIZE=100
+SEEDS=""
+
+usage() {
+  cat <<'USAGE'
+Usage: gh_issue_graph [options] [SEED ...]
+
+Emit (from, to, type) triples describing relationships between GitHub issues.
+
+A SEED is OWNER/REPO#NUMBER. Traversal starts at every seed and follows all
+relationships outward until no new issue is discovered, so the output covers the
+complete subgraph that each seed belongs to.
+
+Options:
+  --repo OWNER/REPO   also enumerate every issue in OWNER/REPO as a seed
+  --states LIST       states for the enumerated set: open, closed
+                      (default: open,closed)
+  --page-size N       page size for GraphQL connections (1-100, default: 100)
+  -h, --help          show this message
+
+Output is TSV. The first three columns are the triple; the next two record the
+state of each endpoint and the last records the subgraph the row belongs to:
+
+  from  to  type  from_state  to_state  component
+
+`from` is the issue whose relationship field was read and `type` is that field
+name, so mirror pairs (blocking / blockedBy) both appear by design.
+
+Rows are grouped by `component`, which numbers the connected components of the
+undirected projection of the edge set. Components are ordered by their lowest
+issue number and rows within one by issue number, because the API offers no
+order-by-number. Issues with no relationships are emitted as singleton
+components, with empty `to` and `type`.
+
+--states selects the enumerated set only and never prunes edges. A closed issue
+reached by traversal is kept with its state recorded, so filtering to open
+issues does not sever a chain that runs through a closed issue.
+
+In scope:  blockedBy blocking parent relatesTo subIssues trackedIssues trackedInIssues
+Excluded:  linkedBranches and closedByPullRequestsReferences. Both are
+           relation-bearing on Issue but target branches and pull requests
+           rather than issues, so they cannot form an issue-to-issue triple.
+
+Requires: gh (authenticated) and jq.
+USAGE
+}
+
+die() {
+  echo "$PROG: $*" >&2
+  exit 1
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo)
+      [ $# -ge 2 ] || die "--repo requires a value"
+      REPO="$2"
+      shift 2
+      ;;
+    --states)
+      [ $# -ge 2 ] || die "--states requires a value"
+      STATES="$2"
+      shift 2
+      ;;
+    --page-size)
+      [ $# -ge 2 ] || die "--page-size requires a value"
+      PAGE_SIZE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      while [ $# -gt 0 ]; do
+        SEEDS="$SEEDS $1"
+        shift
+      done
+      ;;
+    -*)
+      die "unknown option: $1"
+      ;;
+    *)
+      SEEDS="$SEEDS $1"
+      shift
+      ;;
+  esac
+done
+
+case "$PAGE_SIZE" in
+  ''|*[!0-9]*) die "--page-size must be an integer: $PAGE_SIZE" ;;
+esac
+if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
+  die "--page-size must be between 1 and 100: $PAGE_SIZE"
+fi
+
+# GraphQL enum literals are bare identifiers, so they must not be quoted here.
+NORM_STATES="$(printf '%s' "$STATES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+case "$NORM_STATES" in
+  open)        GRAPHQL_STATES='OPEN' ;;
+  closed)      GRAPHQL_STATES='CLOSED' ;;
+  open,closed) GRAPHQL_STATES='OPEN, CLOSED' ;;
+  closed,open) GRAPHQL_STATES='CLOSED, OPEN' ;;
+  *) die "--states must list open and/or closed: $STATES" ;;
+esac
+
+# Run one GraphQL operation. `gh` exits non-zero on a GraphQL error and prints
+# the message itself; the errors check below catches partial errors that still
+# exit zero.
+graphql() {
+  local q="$1"
+  shift
+  local out err
+  out="$(gh api graphql -f query="$q" "$@")" || die "gh api graphql failed"
+  err="$(printf '%s' "$out" | jq -r 'if .errors then (.errors | map(.message) | join("; ")) else "" end')"
+  [ -z "$err" ] || die "graphql error: $err"
+  printf '%s' "$out"
+}
+
+conn_query() {
+  printf '%s' "$CONN_QUERY_TEMPLATE" | sed "s/__CONN__/$1/g"
+}
+
+# parse_issue_url URL -> sets P_OWNER P_REPO P_NUMBER, returns 1 if not an issue URL
+parse_issue_url() {
+  local u="$1" rest
+  case "$u" in
+    https://github.com/*/*/issues/*) ;;
+    *) return 1 ;;
+  esac
+  rest="${u#https://github.com/}"
+  P_OWNER="${rest%%/*}"
+  rest="${rest#*/}"
+  P_REPO="${rest%%/*}"
+  rest="${rest#*/}"
+  P_NUMBER="${rest#issues/}"
+  case "$P_NUMBER" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  return 0
+}
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gh_issue_graph.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+WORKLIST="$WORK_DIR/worklist"
+DONE="$WORK_DIR/done"
+RECORDS="$WORK_DIR/records.jsonl"
+: > "$WORKLIST"
+: > "$DONE"
+: > "$RECORDS"
+
+# Queue an issue for traversal unless it has already been expanded or queued.
+# Identity is the owner/repo/number triple; the canonical URL comes from the API.
+queue_issue() {
+  local key="$1 $2 $3"
+  if grep -Fqx "$key" "$DONE" 2>/dev/null; then return 0; fi
+  if grep -Fqx "$key" "$WORKLIST" 2>/dev/null; then return 0; fi
+  printf '%s\n' "$key" >> "$WORKLIST"
+}
+
+# Fetch one issue and print a normalized record. Connections that report
+# hasNextPage are walked to exhaustion so a page is never silently truncated.
+fetch_issue() {
+  local owner="$1" repo="$2" number="$3"
+  local rec conn cursor resp nodes pageinfo
+
+  rec="$(graphql "$ISSUE_QUERY" \
+    -f owner="$owner" -f name="$repo" \
+    -F number="$number" -F pageSize="$PAGE_SIZE" \
+    | jq -c "$NORMALIZE_JQ")"
+
+  for conn in $CONNECTIONS; do
+    cursor="$(printf '%s' "$rec" | jq -r --arg c "$conn" \
+      '(.cursors[$c] // {}) | if .hasNextPage then (.endCursor // empty) else empty end')"
+    while [ -n "$cursor" ]; do
+      resp="$(graphql "$(conn_query "$conn")" \
+        -f owner="$owner" -f name="$repo" \
+        -F number="$number" -F pageSize="$PAGE_SIZE" -f after="$cursor")"
+      nodes="$(printf '%s' "$resp" | jq -c --arg c "$conn" '.data.repository.issue[$c].nodes')"
+      pageinfo="$(printf '%s' "$resp" | jq -c --arg c "$conn" '.data.repository.issue[$c].pageInfo')"
+      rec="$(printf '%s' "$rec" | jq -c --arg c "$conn" \
+        --argjson nodes "$nodes" --argjson pageinfo "$pageinfo" \
+        '.relations[$c] += $nodes | .cursors[$c] = $pageinfo')"
+      cursor="$(printf '%s' "$rec" | jq -r --arg c "$conn" \
+        '(.cursors[$c] // {}) | if .hasNextPage then (.endCursor // empty) else empty end')"
+    done
+  done
+
+  printf '%s\n' "$rec"
+}
+
+# Print every issue URL in a repository, paginating to exhaustion.
+ENUM_QUERY_TEMPLATE='query($owner: String!, $name: String!, $pageSize: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(states: [__STATES__], first: $pageSize, after: $after) {
+      nodes { url number state }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}'
+
+enumerate_repo() {
+  local owner="$1" repo="$2" cursor="" resp query
+  query="$(printf '%s' "$ENUM_QUERY_TEMPLATE" | sed "s/__STATES__/$GRAPHQL_STATES/g")"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -f owner="$owner" -f name="$repo" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -f owner="$owner" -f name="$repo" \
+        -F pageSize="$PAGE_SIZE" -f after="$cursor")"
+    fi
+    printf '%s\n' "$resp" | jq -r '.data.repository.issues.nodes[].url'
+    if [ "$(printf '%s' "$resp" | jq -r '.data.repository.issues.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s' "$resp" | jq -r '.data.repository.issues.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done
+}
+
+# Explicit seeds are always traversed; --states applies to the enumerated set.
+for seed in $SEEDS; do
+  case "$seed" in
+    *'#'*) ;;
+    *) die "seed must be OWNER/REPO#NUMBER: $seed" ;;
+  esac
+  s_repo="${seed%%\#*}"
+  s_number="${seed##*\#}"
+  case "$s_repo" in
+    */*) ;;
+    *) die "seed must be OWNER/REPO#NUMBER: $seed" ;;
+  esac
+  case "$s_number" in
+    ''|*[!0-9]*) die "seed number must be an integer: $seed" ;;
+  esac
+  queue_issue "${s_repo%%/*}" "${s_repo##*/}" "$s_number"
+done
+
+if [ -n "$REPO" ]; then
+  case "$REPO" in
+    */*) ;;
+    *) die "--repo must be OWNER/REPO: $REPO" ;;
+  esac
+  # Enumerate into a file in the main shell rather than a process substitution.
+  # A substitution runs in a subshell, so a failure there exits only the
+  # subshell and the parent carries on with a partial or empty seed set, which
+  # reports as a successful run with no edges.
+  ENUM_FILE="$WORK_DIR/enumerated"
+  enumerate_repo "${REPO%%/*}" "${REPO##*/}" > "$ENUM_FILE"
+  while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    if parse_issue_url "$url"; then
+      queue_issue "$P_OWNER" "$P_REPO" "$P_NUMBER"
+    else
+      die "unexpected issue URL from enumeration: $url"
+    fi
+  done < "$ENUM_FILE"
+fi
+
+if [ ! -s "$WORKLIST" ]; then
+  die "no seeds to traverse; pass OWNER/REPO#NUMBER seeds or --repo OWNER/REPO"
+fi
+
+# Breadth-first traversal: expand every queued issue, queueing anything newly
+# discovered. Closed issues are expanded like any other, which is what keeps a
+# chain intact when --states would otherwise have excluded them.
+while :; do
+  next=""
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    if ! grep -Fqx "$key" "$DONE" 2>/dev/null; then
+      next="$key"
+      break
+    fi
+  done < "$WORKLIST"
+  [ -n "$next" ] || break
+
+  printf '%s\n' "$next" >> "$DONE"
+
+  # shellcheck disable=SC2086
+  set -- $next
+  owner="$1"
+  repo="$2"
+  number="$3"
+
+  rec="$(fetch_issue "$owner" "$repo" "$number")"
+  printf '%s\n' "$rec" >> "$RECORDS"
+
+  while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    if parse_issue_url "$url"; then
+      queue_issue "$P_OWNER" "$P_REPO" "$P_NUMBER"
+    fi
+  done < <(printf '%s\n' "$rec" | jq -r '.relations | .[] | .[] | .url')
+done
+
+# Build the node map and the edge set, group them into connected components,
+# then emit TSV. Ordering is imposed here because the API offers no
+# order-by-number.
+FINAL_JQ='
+  def step($adj; $node; $acc):
+    if $acc[$node] then $acc
+    else
+      ($acc | .[$node] = true) as $a
+      | reduce (($adj[$node] // [])[]) as $n ($a; step($adj; $n; .))
+    end;
+  def reach($adj; $start): (step($adj; $start; {}) | keys);
+
+  . as $recs
+  | (reduce $recs[] as $r ({}; .[$r.url] = {number: $r.number, state: $r.state})) as $nodes
+  | [ $recs[] as $r
+      | $r.relations
+      | to_entries[]
+      | .key as $type
+      | .value[]
+      | {from: $r.url, to: .url, type: $type}
+    ]
+  | unique_by([.from, .to, .type]) as $edges
+  | ($nodes | keys) as $all
+  | ($edges | map(.from) + map(.to) | unique) as $linked
+  | (reduce $edges[] as $e ({};
+      (.[$e.from] = ((.[$e.from] // []) + [$e.to])
+       | .[$e.to] = ((.[$e.to] // []) + [$e.from])))) as $adj
+  | (reduce ($all | sort_by($nodes[.].number))[] as $n ({seen: {}, comps: []};
+      (if .seen[$n] then .
+       else
+         (reach($adj; $n)) as $comp
+         | {seen: (.seen + ($comp | map({(.): true}) | add)),
+            comps: (.comps + [$comp])}
+       end))) as $grouped
+  | ($grouped.comps | map(sort_by($nodes[.].number))
+                     | sort_by($nodes[.[0]].number)) as $comps
+  | (reduce range(0; ($comps | length)) as $i ({};
+      . + ($comps[$i] | map({(.): ($i + 1)}) | add))) as $comp_of
+  | [ $edges[]
+      | {from: .from, to: .to, type: .type,
+         from_state: ($nodes[.from].state // "?"),
+         to_state: ($nodes[.to].state // "?"),
+         component: $comp_of[.from],
+         sort_from: $nodes[.from].number,
+         sort_to: $nodes[.to].number}
+    ]
+    + [ ($all - $linked)[]
+        | . as $u
+        | {from: $u, to: "", type: "",
+           from_state: ($nodes[$u].state // "?"),
+           to_state: ($nodes[$u].state // "?"),
+           component: $comp_of[$u],
+           sort_from: $nodes[$u].number,
+           sort_to: $nodes[$u].number}
+      ]
+  | sort_by([.component, .sort_from, .sort_to, .from, .to, .type])
+  | .[]
+  | [ .from, .to, .type, .from_state, .to_state, (.component | tostring) ]
+  | @tsv
+'
+
+printf '# columns: from\tto\ttype\tfrom_state\tto_state\tcomponent\n'
+printf '# excluded relation types: linkedBranches, closedByPullRequestsReferences (they target branches and pull requests, not issues)\n'
+jq -s -r "$FINAL_JQ" < "$RECORDS"

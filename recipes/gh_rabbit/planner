@@ -3,6 +3,7 @@
   - If the ticket does not include such notes, change its status to Backlog
 - If the ticket already includes a plan:
   - Read and address any comments that have been added to the ticket that may alter the plan
+  - If the comments result in the plan being updated, immediately update the plan
 - Otherwise:
   - Identify a plan for how the work will be done, prodcuing a partitionable step-by-step list of tasks to perform
     - Each item should be expressive enough to drive its own implementation

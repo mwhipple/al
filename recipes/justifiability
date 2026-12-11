@@ -1,0 +1,18 @@
+> Justified
+> A Project or System requirement is justified if it helps reach a goal or satisfy a constraint.
+> Endorsed
+> A requirement is endorsed if it has been approved by all the relevant decision-makers.
+> -- Bertrand Meyer
+
+Nothing outside of what has been explicitly mentioned should be implemented.
+
+Regardless of how easy it may seem to do something, any behavior poses
+longer term risks and costs. If something has not been clearly
+requested then ignore or defer it. If there's perceived risk in
+deferring it, then raise a question so that the requirements can be
+updated accordingly.
+
+See also:
+- Hyrum's Law
+- Software Tools
+- YAGNI
