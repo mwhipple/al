@@ -317,6 +317,12 @@ if [ -n "$REPO" ]; then
     */*) ;;
     *) die "--repo must be OWNER/REPO: $REPO" ;;
   esac
+  # Enumerate into a file in the main shell rather than a process substitution.
+  # A substitution runs in a subshell, so a failure there exits only the
+  # subshell and the parent carries on with a partial or empty seed set, which
+  # reports as a successful run with no edges.
+  ENUM_FILE="$WORK_DIR/enumerated"
+  enumerate_repo "${REPO%%/*}" "${REPO##*/}" > "$ENUM_FILE"
   while IFS= read -r url; do
     [ -n "$url" ] || continue
     if parse_issue_url "$url"; then
@@ -324,7 +330,7 @@ if [ -n "$REPO" ]; then
     else
       die "unexpected issue URL from enumeration: $url"
     fi
-  done < <(enumerate_repo "${REPO%%/*}" "${REPO##*/}")
+  done < "$ENUM_FILE"
 fi
 
 if [ ! -s "$WORKLIST" ]; then
