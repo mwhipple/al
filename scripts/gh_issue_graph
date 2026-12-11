@@ -361,7 +361,7 @@ done
 # Build the node map and the edge set, then emit TSV. Ordering is imposed here
 # because the API offers no order-by-number.
 FINAL_JQ='
-  [inputs] as $recs
+  . as $recs
   | (reduce $recs[] as $r ({}; .[$r.url] = {number: $r.number, state: $r.state})) as $nodes
   | [ $recs[] as $r
       | $r.relations
@@ -380,4 +380,4 @@ FINAL_JQ='
 
 printf '# columns: from\tto\ttype\tfrom_state\tto_state\n'
 printf '# excluded relation types: linkedBranches, closedByPullRequestsReferences (they target branches and pull requests, not issues)\n'
-jq -r "$FINAL_JQ" < "$RECORDS"
+jq -s -r "$FINAL_JQ" < "$RECORDS"
