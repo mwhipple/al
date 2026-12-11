@@ -21,20 +21,32 @@ ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!, $pageSize: In
       url
       number
       state
-      blockedBy(first: $pageSize) { nodes { url number state } }
-      blocking(first: $pageSize) { nodes { url number state } }
+      blockedBy(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      blocking(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
       parent { url number state }
-      relatesTo(first: $pageSize) { nodes { url number state } }
-      subIssues(first: $pageSize) { nodes { url number state } }
-      trackedIssues(first: $pageSize) { nodes { url number state } }
-      trackedInIssues(first: $pageSize) { nodes { url number state } }
+      relatesTo(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      subIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      trackedIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      trackedInIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
     }
   }
 }'
 
-# Reshape one issue response into a flat record: the node itself and its
-# relations grouped by field name. A null connection or a null `parent` becomes
-# an empty list so downstream code has one shape to handle.
+# Single-connection query used to walk a connection past its first page. The
+# connection name is substituted from a fixed whitelist, never from user input.
+CONN_QUERY_TEMPLATE='query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      url
+      number
+      state
+      __CONN__(first: $pageSize, after: $after) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+    }
+  }
+}'
+
+# Reshape one issue response into a flat record: the node itself, its relations
+# grouped by field name, and the pagination cursor for each connection.
 NORMALIZE_JQ='
   .data.repository.issue as $i
   | {
@@ -49,6 +61,14 @@ NORMALIZE_JQ='
         subIssues: ($i.subIssues.nodes // []),
         trackedIssues: ($i.trackedIssues.nodes // []),
         trackedInIssues: ($i.trackedInIssues.nodes // [])
+      },
+      cursors: {
+        blockedBy: ($i.blockedBy.pageInfo // null),
+        blocking: ($i.blocking.pageInfo // null),
+        relatesTo: ($i.relatesTo.pageInfo // null),
+        subIssues: ($i.subIssues.pageInfo // null),
+        trackedIssues: ($i.trackedIssues.pageInfo // null),
+        trackedInIssues: ($i.trackedInIssues.pageInfo // null)
       }
     }
 '
@@ -70,7 +90,9 @@ Options:
   --page-size N       page size for GraphQL connections (1-100, default: 100)
   -h, --help          show this message
 
-Output is TSV: one triple per line, tab separated.
+Output is TSV:
+
+  from  to  type
 
 `from` is the issue whose relationship field was read and `type` is that field
 name, so mirror pairs (blocking / blockedBy) both appear by design.
@@ -139,6 +161,10 @@ graphql() {
   printf '%s' "$out"
 }
 
+conn_query() {
+  printf '%s' "$CONN_QUERY_TEMPLATE" | sed "s/__CONN__/$1/g"
+}
+
 # parse_issue_url URL -> sets P_OWNER P_REPO P_NUMBER, returns 1 if not an issue URL
 parse_issue_url() {
   local u="$1" rest
@@ -177,11 +203,35 @@ queue_issue() {
   printf '%s\n' "$key" >> "$WORKLIST"
 }
 
+# Fetch one issue and print a normalized record. Connections that report
+# hasNextPage are walked to exhaustion so a page is never silently truncated.
 fetch_issue() {
-  graphql "$ISSUE_QUERY" \
-    -f owner="$1" -f name="$2" \
-    -F number="$3" -F pageSize="$PAGE_SIZE" \
-  | jq -c "$NORMALIZE_JQ"
+  local owner="$1" repo="$2" number="$3"
+  local rec conn cursor resp nodes pageinfo
+
+  rec="$(graphql "$ISSUE_QUERY" \
+    -f owner="$owner" -f name="$repo" \
+    -F number="$number" -F pageSize="$PAGE_SIZE" \
+    | jq -c "$NORMALIZE_JQ")"
+
+  for conn in $CONNECTIONS; do
+    cursor="$(printf '%s' "$rec" | jq -r --arg c "$conn" \
+      '(.cursors[$c] // {}) | if .hasNextPage then (.endCursor // empty) else empty end')"
+    while [ -n "$cursor" ]; do
+      resp="$(graphql "$(conn_query "$conn")" \
+        -f owner="$owner" -f name="$repo" \
+        -F number="$number" -F pageSize="$PAGE_SIZE" -f after="$cursor")"
+      nodes="$(printf '%s' "$resp" | jq -c --arg c "$conn" '.data.repository.issue[$c].nodes')"
+      pageinfo="$(printf '%s' "$resp" | jq -c --arg c "$conn" '.data.repository.issue[$c].pageInfo')"
+      rec="$(printf '%s' "$rec" | jq -c --arg c "$conn" \
+        --argjson nodes "$nodes" --argjson pageinfo "$pageinfo" \
+        '.relations[$c] += $nodes | .cursors[$c] = $pageinfo')"
+      cursor="$(printf '%s' "$rec" | jq -r --arg c "$conn" \
+        '(.cursors[$c] // {}) | if .hasNextPage then (.endCursor // empty) else empty end')"
+    done
+  done
+
+  printf '%s\n' "$rec"
 }
 
 for seed in $SEEDS; do
