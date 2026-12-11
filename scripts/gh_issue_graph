@@ -9,10 +9,12 @@ set -euo pipefail
 
 PROG="${0##*/}"
 
-# Every connection selection carries an explicit `first`. GitHub rejects a
-# connection with no pagination boundary (MISSING_PAGINATION_BOUNDARIES), so the
-# boundary is never optional here. `parent` is a single Issue rather than a
-# connection and so takes no boundary.
+# `parent` is a single Issue rather than a connection.
+CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
+
+# Every connection carries an explicit `first`. GitHub rejects a connection
+# selection with no pagination boundary (MISSING_PAGINATION_BOUNDARIES), so the
+# boundary is never optional here.
 ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
@@ -30,6 +32,27 @@ ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!, $pageSize: In
   }
 }'
 
+# Reshape one issue response into a flat record: the node itself and its
+# relations grouped by field name. A null connection or a null `parent` becomes
+# an empty list so downstream code has one shape to handle.
+NORMALIZE_JQ='
+  .data.repository.issue as $i
+  | {
+      url: $i.url,
+      number: $i.number,
+      state: $i.state,
+      relations: {
+        blockedBy: ($i.blockedBy.nodes // []),
+        blocking: ($i.blocking.nodes // []),
+        parent: (if $i.parent == null then [] else [$i.parent] end),
+        relatesTo: ($i.relatesTo.nodes // []),
+        subIssues: ($i.subIssues.nodes // []),
+        trackedIssues: ($i.trackedIssues.nodes // []),
+        trackedInIssues: ($i.trackedInIssues.nodes // [])
+      }
+    }
+'
+
 PAGE_SIZE=100
 SEEDS=""
 
@@ -46,6 +69,16 @@ complete subgraph that each seed belongs to.
 Options:
   --page-size N       page size for GraphQL connections (1-100, default: 100)
   -h, --help          show this message
+
+Output is TSV: one triple per line, tab separated.
+
+`from` is the issue whose relationship field was read and `type` is that field
+name, so mirror pairs (blocking / blockedBy) both appear by design.
+
+In scope:  blockedBy blocking parent relatesTo subIssues trackedIssues trackedInIssues
+Excluded:  linkedBranches and closedByPullRequestsReferences. Both are
+           relation-bearing on Issue but target branches and pull requests
+           rather than issues, so they cannot form an issue-to-issue triple.
 
 Requires: gh (authenticated) and jq.
 USAGE
@@ -91,10 +124,7 @@ if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
   die "--page-size must be between 1 and 100: $PAGE_SIZE"
 fi
 
-if [ -z "$SEEDS" ]; then
-  usage >&2
-  exit 1
-fi
+[ -n "$SEEDS" ] || { usage >&2; exit 1; }
 
 # Run one GraphQL operation. `gh` exits non-zero on a GraphQL error and prints
 # the message itself; the errors check below catches partial errors that still
@@ -107,6 +137,51 @@ graphql() {
   err="$(printf '%s' "$out" | jq -r 'if .errors then (.errors | map(.message) | join("; ")) else "" end')"
   [ -z "$err" ] || die "graphql error: $err"
   printf '%s' "$out"
+}
+
+# parse_issue_url URL -> sets P_OWNER P_REPO P_NUMBER, returns 1 if not an issue URL
+parse_issue_url() {
+  local u="$1" rest
+  case "$u" in
+    https://github.com/*/*/issues/*) ;;
+    *) return 1 ;;
+  esac
+  rest="${u#https://github.com/}"
+  P_OWNER="${rest%%/*}"
+  rest="${rest#*/}"
+  P_REPO="${rest%%/*}"
+  rest="${rest#*/}"
+  P_NUMBER="${rest#issues/}"
+  case "$P_NUMBER" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  return 0
+}
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gh_issue_graph.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+WORKLIST="$WORK_DIR/worklist"
+DONE="$WORK_DIR/done"
+RECORDS="$WORK_DIR/records.jsonl"
+: > "$WORKLIST"
+: > "$DONE"
+: > "$RECORDS"
+
+# Queue an issue for traversal unless it has already been expanded or queued.
+# Identity is the owner/repo/number triple; the canonical URL comes from the API.
+queue_issue() {
+  local key="$1 $2 $3"
+  if grep -Fqx "$key" "$DONE" 2>/dev/null; then return 0; fi
+  if grep -Fqx "$key" "$WORKLIST" 2>/dev/null; then return 0; fi
+  printf '%s\n' "$key" >> "$WORKLIST"
+}
+
+fetch_issue() {
+  graphql "$ISSUE_QUERY" \
+    -f owner="$1" -f name="$2" \
+    -F number="$3" -F pageSize="$PAGE_SIZE" \
+  | jq -c "$NORMALIZE_JQ"
 }
 
 for seed in $SEEDS; do
@@ -123,9 +198,58 @@ for seed in $SEEDS; do
   case "$s_number" in
     ''|*[!0-9]*) die "seed number must be an integer: $seed" ;;
   esac
-
-  graphql "$ISSUE_QUERY" \
-    -f owner="${s_repo%%/*}" -f name="${s_repo##*/}" \
-    -F number="$s_number" -F pageSize="$PAGE_SIZE" \
-  | jq -c .
+  queue_issue "${s_repo%%/*}" "${s_repo##*/}" "$s_number"
 done
+
+# Breadth-first traversal: expand every queued issue, queueing anything newly
+# discovered.
+while :; do
+  next=""
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    if ! grep -Fqx "$key" "$DONE" 2>/dev/null; then
+      next="$key"
+      break
+    fi
+  done < "$WORKLIST"
+  [ -n "$next" ] || break
+
+  printf '%s\n' "$next" >> "$DONE"
+
+  # shellcheck disable=SC2086
+  set -- $next
+  owner="$1"
+  repo="$2"
+  number="$3"
+
+  rec="$(fetch_issue "$owner" "$repo" "$number")"
+  printf '%s\n' "$rec" >> "$RECORDS"
+
+  while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    if parse_issue_url "$url"; then
+      queue_issue "$P_OWNER" "$P_REPO" "$P_NUMBER"
+    fi
+  done < <(printf '%s\n' "$rec" | jq -r '.relations | .[] | .[] | .url')
+done
+
+# Build the edge set and emit TSV. Ordering is imposed here because the API
+# offers no order-by-number.
+FINAL_JQ='
+  [inputs] as $recs
+  | [ $recs[] as $r
+      | $r.relations
+      | to_entries[]
+      | .key as $type
+      | .value[]
+      | {from: $r.url, to: .url, type: $type}
+    ]
+  | unique_by([.from, .to, .type])
+  | .[]
+  | [ .from, .to, .type ]
+  | @tsv
+'
+
+printf '# columns: from\tto\ttype\n'
+printf '# excluded relation types: linkedBranches, closedByPullRequestsReferences (they target branches and pull requests, not issues)\n'
+jq -r "$FINAL_JQ" < "$RECORDS"
