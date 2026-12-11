@@ -1,24 +1,11 @@
-Work with project: https://github.com/users/mwhipple/projects/1
-
-You have the `shell` tool available which can be invoked using the template:
-```
-<tool_call>
-  <function=shell>
-    <parameter=command>
-      $enter-your-shell-command-here
-    </parameter>
-  </function>
-</tool_call>
-```
-
 All relevant information for this work should be captured in tickets using the `gh` cli.
 
 - Use the `gh` cli tool to select 1 issue with Backlog status from the project in priority order.
   - Select the first found tickets, do not be selective beyond that.
   - Any ticket in Backlog should be considered awaiting grooming - potentially re-grooming
 - For this issues, assess whether there is a clear path to implement and validate the work.
-  This clear path should reflect an unambigious means to implement and validate work,
-  and no need to perform non-trivial analysis to discover any information not captured in the ticket.
+  This clear path should reflect an unambigious means to implement and validate work
+  without anything more than trivial analysis to discover anything not captured in the ticket.
   - If there are previous grooming comments, assess them relative to the current ticket content
     - If they have been addressed or invalidated, then respond to them accordingly
     - If there remain unclear or unanswered aspects, then reiterate those comments
@@ -34,5 +21,5 @@ All relevant information for this work should be captured in tickets using the `
 The outcome of this process should NOT include confidence that a specific implementation
 would be achievable, just that one or more implementations could be pursued and subsequently
 validated: there should be a clear understanding of intent and goals without crossing into
-"how?" questions. Concerns such as tradeoffs should be raised only if they would be relevant for the
-intent/goals.
+"how?" questions. Concerns such as tradeoffs should be raised only if they would be relevant
+for the intent/goals.

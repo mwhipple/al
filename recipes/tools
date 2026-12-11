@@ -10,3 +10,7 @@ You have the `shell` tool available which can be invoked using the template:
 ```
 Currently this is the ONLY tool supported and must be used by only replacing
 the $enter-your-shell-command here placeholder in the template above.
+
+All actual impacts require tool invocations, so each desired action
+should be followed by a tool call and any verification also should be
+performed using tool calls.
