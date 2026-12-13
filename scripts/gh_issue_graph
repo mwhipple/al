@@ -12,63 +12,70 @@ PROG="${0##*/}"
 # `parent` is a single Issue rather than a connection.
 CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
 
-ISSUE_QUERY='query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
+ISSUE_QUERY=$(cat <<GRAPHQL
+query(\$owner: String!, \$name: String!, \$number: Int!, \$pageSize: Int!) {
+  repository(owner: \$owner, name: \$name) {
+    issue(number: \$number) {
       url
       number
       state
-      blockedBy(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
-      blocking(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      blockedBy(first: \$pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      blocking(first: \$pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
       parent { url number state }
-      relatesTo(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
-      subIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
-      trackedIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
-      trackedInIssues(first: $pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      relatesTo(first: \$pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      subIssues(first: \$pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      trackedIssues(first: \$pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      trackedInIssues(first: \$pageSize) { nodes { url number state } pageInfo { hasNextPage endCursor } }
     }
   }
-}'
+}
+GRAPHQL
+)
 
 # Single-connection query used to walk a connection past its first page. The
 # connection name is substituted from a fixed whitelist, never from user input.
-CONN_QUERY_TEMPLATE='query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
+CONN_QUERY_TEMPLATE=$(cat <<GRAPHQL
+query(\$owner: String!, \$name: String!, \$number: Int!, \$pageSize: Int!, \$after: String) {
+  repository(owner: \$owner, name: \$name) {
+    issue(number: \$number) {
       url
       number
       state
-      __CONN__(first: $pageSize, after: $after) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      __CONN__(first: \$pageSize, after: \$after) { nodes { url number state } pageInfo { hasNextPage endCursor } }
     }
   }
-}'
+}
+GRAPHQL
+)
 
 # Reshape one issue response into a flat record: the node itself, its relations
 # grouped by field name, and the pagination cursor for each connection.
-NORMALIZE_JQ='
-  .data.repository.issue as $i
+NORMALIZE_JQ=$(cat <<JQ
+  .data.repository.issue as \$i
   | {
-      url: $i.url,
-      number: $i.number,
-      state: $i.state,
+      url: \$i.url,
+      number: \$i.number,
+      state: \$i.state,
       relations: {
-        blockedBy: ($i.blockedBy.nodes // []),
-        blocking: ($i.blocking.nodes // []),
-        parent: (if $i.parent == null then [] else [$i.parent] end),
-        relatesTo: ($i.relatesTo.nodes // []),
-        subIssues: ($i.subIssues.nodes // []),
-        trackedIssues: ($i.trackedIssues.nodes // []),
-        trackedInIssues: ($i.trackedInIssues.nodes // [])
+        blockedBy: (\$i.blockedBy.nodes // []),
+        blocking: (\$i.blocking.nodes // []),
+        parent: (if \$i.parent == null then [] else [\$i.parent] end),
+        relatesTo: (\$i.relatesTo.nodes // []),
+        subIssues: (\$i.subIssues.nodes // []),
+        trackedIssues: (\$i.trackedIssues.nodes // []),
+        trackedInIssues: (\$i.trackedInIssues.nodes // [])
       },
       cursors: {
-        blockedBy: ($i.blockedBy.pageInfo // null),
-        blocking: ($i.blocking.pageInfo // null),
-        relatesTo: ($i.relatesTo.pageInfo // null),
-        subIssues: ($i.subIssues.pageInfo // null),
-        trackedIssues: ($i.trackedIssues.pageInfo // null),
-        trackedInIssues: ($i.trackedInIssues.pageInfo // null)
+        blockedBy: (\$i.blockedBy.pageInfo // null),
+        blocking: (\$i.blocking.pageInfo // null),
+        relatesTo: (\$i.relatesTo.pageInfo // null),
+        subIssues: (\$i.subIssues.pageInfo // null),
+        trackedIssues: (\$i.trackedIssues.pageInfo // null),
+        trackedInIssues: (\$i.trackedInIssues.pageInfo // null)
       }
     }
-'
+JQ
+)
 
 REPO=""
 STATES="open,closed"
@@ -266,14 +273,17 @@ fetch_issue() {
 }
 
 # Print every issue URL in a repository, paginating to exhaustion.
-ENUM_QUERY_TEMPLATE='query($owner: String!, $name: String!, $pageSize: Int!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    issues(states: [__STATES__], first: $pageSize, after: $after) {
+ENUM_QUERY_TEMPLATE=$(cat <<GRAPHQL
+query(\$owner: String!, \$name: String!, \$pageSize: Int!, \$after: String) {
+  repository(owner: \$owner, name: \$name) {
+    issues(states: [__STATES__], first: \$pageSize, after: \$after) {
       nodes { url number state }
       pageInfo { hasNextPage endCursor }
     }
   }
-}'
+}
+GRAPHQL
+)
 
 enumerate_repo() {
   local owner="$1" repo="$2" cursor="" resp query
@@ -373,63 +383,64 @@ done
 # Build the node map and the edge set, group them into connected components,
 # then emit TSV. Ordering is imposed here because the API offers no
 # order-by-number.
-FINAL_JQ='
-  def step($adj; $node; $acc):
-    if $acc[$node] then $acc
+FINAL_JQ=$(cat <<JQ
+  def step(\$adj; \$node; \$acc):
+    if \$acc[\$node] then \$acc
     else
-      ($acc | .[$node] = true) as $a
-      | reduce (($adj[$node] // [])[]) as $n ($a; step($adj; $n; .))
+      (\$acc | .[\$node] = true) as \$a
+      | reduce ((\$adj[\$node] // [])[]) as \$n (\$a; step(\$adj; \$n; .))
     end;
-  def reach($adj; $start): (step($adj; $start; {}) | keys);
+  def reach(\$adj; \$start): (step(\$adj; \$start; {}) | keys);
 
-  . as $recs
-  | (reduce $recs[] as $r ({}; .[$r.url] = {number: $r.number, state: $r.state})) as $nodes
-  | [ $recs[] as $r
-      | $r.relations
+  . as \$recs
+  | (reduce \$recs[] as \$r ({}; .[\$r.url] = {number: \$r.number, state: \$r.state})) as \$nodes
+  | [ \$recs[] as \$r
+      | \$r.relations
       | to_entries[]
-      | .key as $type
+      | .key as \$type
       | .value[]
-      | {from: $r.url, to: .url, type: $type}
+      | {from: \$r.url, to: .url, type: \$type}
     ]
-  | unique_by([.from, .to, .type]) as $edges
-  | ($nodes | keys) as $all
-  | ($edges | map(.from) + map(.to) | unique) as $linked
-  | (reduce $edges[] as $e ({};
-      (.[$e.from] = ((.[$e.from] // []) + [$e.to])
-       | .[$e.to] = ((.[$e.to] // []) + [$e.from])))) as $adj
-  | (reduce ($all | sort_by($nodes[.].number))[] as $n ({seen: {}, comps: []};
-      (if .seen[$n] then .
+  | unique_by([.from, .to, .type]) as \$edges
+  | (\$nodes | keys) as \$all
+  | (\$edges | map(.from) + map(.to) | unique) as \$linked
+  | (reduce \$edges[] as \$e ({};
+      (.[\$e.from] = ((.[\$e.from] // []) + [\$e.to])
+       | .[\$e.to] = ((.[\$e.to] // []) + [\$e.from])))) as \$adj
+  | (reduce (\$all | sort_by(\$nodes[.].number))[] as \$n ({seen: {}, comps: []};
+      (if .seen[\$n] then .
        else
-         (reach($adj; $n)) as $comp
-         | {seen: (.seen + ($comp | map({(.): true}) | add)),
-            comps: (.comps + [$comp])}
-       end))) as $grouped
-  | ($grouped.comps | map(sort_by($nodes[.].number))
-                     | sort_by($nodes[.[0]].number)) as $comps
-  | (reduce range(0; ($comps | length)) as $i ({};
-      . + ($comps[$i] | map({(.): ($i + 1)}) | add))) as $comp_of
-  | [ $edges[]
+         (reach(\$adj; \$n)) as \$comp
+         | {seen: (.seen + (\$comp | map({(.): true}) | add)),
+            comps: (.comps + [\$comp])}
+       end))) as \$grouped
+  | (\$grouped.comps | map(sort_by(\$nodes[.].number))
+                     | sort_by(\$nodes[.[0]].number)) as \$comps
+  | (reduce range(0; (\$comps | length)) as \$i ({};
+      . + (\$comps[\$i] | map({(.): (\$i + 1)}) | add))) as \$comp_of
+  | [ \$edges[]
       | {from: .from, to: .to, type: .type,
-         from_state: ($nodes[.from].state // "?"),
-         to_state: ($nodes[.to].state // "?"),
-         component: $comp_of[.from],
-         sort_from: $nodes[.from].number,
-         sort_to: $nodes[.to].number}
+         from_state: (\$nodes[.from].state // "?"),
+         to_state: (\$nodes[.to].state // "?"),
+         component: \$comp_of[.from],
+         sort_from: \$nodes[.from].number,
+         sort_to: \$nodes[.to].number}
     ]
-    + [ ($all - $linked)[]
-        | . as $u
-        | {from: $u, to: "", type: "",
-           from_state: ($nodes[$u].state // "?"),
-           to_state: ($nodes[$u].state // "?"),
-           component: $comp_of[$u],
-           sort_from: $nodes[$u].number,
-           sort_to: $nodes[$u].number}
+    + [ (\$all - \$linked)[]
+        | . as \$u
+        | {from: \$u, to: "", type: "",
+           from_state: (\$nodes[\$u].state // "?"),
+           to_state: (\$nodes[\$u].state // "?"),
+           component: \$comp_of[\$u],
+           sort_from: \$nodes[\$u].number,
+           sort_to: \$nodes[\$u].number}
       ]
   | sort_by([.component, .sort_from, .sort_to, .from, .to, .type])
   | .[]
   | [ .from, .to, .type, .from_state, .to_state, (.component | tostring) ]
   | @tsv
-'
+JQ
+)
 
 printf '# columns: from\tto\ttype\tfrom_state\tto_state\tcomponent\n'
 printf '# excluded relation types: linkedBranches, closedByPullRequestsReferences (they target branches and pull requests, not issues)\n'
