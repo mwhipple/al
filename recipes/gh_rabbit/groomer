@@ -3,7 +3,10 @@ All relevant information for this work should be captured in tickets using the `
 - Use the `gh` cli tool to select 1 issue with Backlog status from the project in priority order.
   - Select the first found tickets, do not be selective beyond that.
   - Any ticket in Backlog should be considered awaiting grooming - potentially re-grooming
-- For this issues, assess whether there is a clear path to implement and validate the work.
+- For this issues, assess whether there is a clear path to implement and VALIDATE the work.
+  In this context. Validation specifically refers to the being able to assess whether the
+  desired impacts are achieved, NOT that the implementation behaves as specified
+  (which would be verification).
   This clear path should reflect an unambigious means to implement and validate work
   without anything more than trivial analysis to discover anything not captured in the ticket.
   - If there are previous grooming comments, assess them relative to the current ticket content
