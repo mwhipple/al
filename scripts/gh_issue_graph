@@ -12,7 +12,8 @@ PROG="${0##*/}"
 # `parent` is a single Issue rather than a connection.
 CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
 
-ISSUE_QUERY=$(cat <<GRAPHQL
+issue_query() {
+  cat <<GRAPHQL
 query(\$owner: String!, \$name: String!, \$number: Int!, \$pageSize: Int!) {
   repository(owner: \$owner, name: \$name) {
     issue(number: \$number) {
@@ -30,27 +31,30 @@ query(\$owner: String!, \$name: String!, \$number: Int!, \$pageSize: Int!) {
   }
 }
 GRAPHQL
-)
+}
 
 # Single-connection query used to walk a connection past its first page. The
-# connection name is substituted from a fixed whitelist, never from user input.
-CONN_QUERY_TEMPLATE=$(cat <<GRAPHQL
+# connection name is a parameter expanded into the template, drawn from a
+# fixed whitelist, never from user input.
+conn_query() {
+  cat <<GRAPHQL
 query(\$owner: String!, \$name: String!, \$number: Int!, \$pageSize: Int!, \$after: String) {
   repository(owner: \$owner, name: \$name) {
     issue(number: \$number) {
       url
       number
       state
-      __CONN__(first: \$pageSize, after: \$after) { nodes { url number state } pageInfo { hasNextPage endCursor } }
+      $1(first: \$pageSize, after: \$after) { nodes { url number state } pageInfo { hasNextPage endCursor } }
     }
   }
 }
 GRAPHQL
-)
+}
 
 # Reshape one issue response into a flat record: the node itself, its relations
 # grouped by field name, and the pagination cursor for each connection.
-NORMALIZE_JQ=$(cat <<JQ
+normalize_jq() {
+  cat <<JQ
   .data.repository.issue as \$i
   | {
       url: \$i.url,
@@ -75,7 +79,7 @@ NORMALIZE_JQ=$(cat <<JQ
       }
     }
 JQ
-)
+}
 
 REPO=""
 STATES="open,closed"
@@ -199,10 +203,6 @@ graphql() {
   printf '%s' "$out"
 }
 
-conn_query() {
-  printf '%s' "$CONN_QUERY_TEMPLATE" | sed "s/__CONN__/$1/g"
-}
-
 # parse_issue_url URL -> sets P_OWNER P_REPO P_NUMBER, returns 1 if not an issue URL
 parse_issue_url() {
   local u="$1" rest
@@ -247,10 +247,10 @@ fetch_issue() {
   local owner="$1" repo="$2" number="$3"
   local rec conn cursor resp nodes pageinfo
 
-  rec="$(graphql "$ISSUE_QUERY" \
+  rec="$(graphql "$(issue_query)" \
     -f owner="$owner" -f name="$repo" \
     -F number="$number" -F pageSize="$PAGE_SIZE" \
-    | jq -c "$NORMALIZE_JQ")"
+    | jq -c "$(normalize_jq)")"
 
   for conn in $CONNECTIONS; do
     cursor="$(printf '%s' "$rec" | jq -r --arg c "$conn" \
@@ -273,21 +273,22 @@ fetch_issue() {
 }
 
 # Print every issue URL in a repository, paginating to exhaustion.
-ENUM_QUERY_TEMPLATE=$(cat <<GRAPHQL
+enum_query() {
+  cat <<GRAPHQL
 query(\$owner: String!, \$name: String!, \$pageSize: Int!, \$after: String) {
   repository(owner: \$owner, name: \$name) {
-    issues(states: [__STATES__], first: \$pageSize, after: \$after) {
+    issues(states: [$1], first: \$pageSize, after: \$after) {
       nodes { url number state }
       pageInfo { hasNextPage endCursor }
     }
   }
 }
 GRAPHQL
-)
+}
 
 enumerate_repo() {
   local owner="$1" repo="$2" cursor="" resp query
-  query="$(printf '%s' "$ENUM_QUERY_TEMPLATE" | sed "s/__STATES__/$GRAPHQL_STATES/g")"
+  query="$(enum_query "$GRAPHQL_STATES")"
   while :; do
     if [ -z "$cursor" ]; then
       resp="$(graphql "$query" -f owner="$owner" -f name="$repo" -F pageSize="$PAGE_SIZE")"
@@ -383,7 +384,8 @@ done
 # Build the node map and the edge set, group them into connected components,
 # then emit TSV. Ordering is imposed here because the API offers no
 # order-by-number.
-FINAL_JQ=$(cat <<JQ
+final_jq() {
+  cat <<JQ
   def step(\$adj; \$node; \$acc):
     if \$acc[\$node] then \$acc
     else
@@ -440,8 +442,8 @@ FINAL_JQ=$(cat <<JQ
   | [ .from, .to, .type, .from_state, .to_state, (.component | tostring) ]
   | @tsv
 JQ
-)
+}
 
 printf '# columns: from\tto\ttype\tfrom_state\tto_state\tcomponent\n'
 printf '# excluded relation types: linkedBranches, closedByPullRequestsReferences (they target branches and pull requests, not issues)\n'
-jq -s -r "$FINAL_JQ" < "$RECORDS"
+jq -s -r "$(final_jq)" < "$RECORDS"
