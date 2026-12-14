@@ -73,7 +73,10 @@ impl<S, E, I> Inference<S, E> for ForwardingInference<S, E, I> where
 {
 
     fn applies(&self, conversation: &Conversation) -> bool {
-        (self.applier)(conversation)
+        // The delegate carries the guards (notably the trailing-error check in
+        // InferenceRunner::applies), so consulting only the applier would let
+        // inference be re-entered after an error and loop indefinitely.
+        (self.applier)(conversation) && self.delegate.applies(conversation)
     }
 
     async fn infer(
@@ -88,5 +91,61 @@ impl<S, E, I> Inference<S, E> for ForwardingInference<S, E, I> where
             info!("Inference returned not applicable");
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{runtime::Effect, session::Session};
+    use oi_kit_agent::operation::trailing_error;
+    use oi_kit_provider_types::conversation::message::{Message, MessageErrorKind};
+
+    /// Stand-in for `InferenceRunner`, whose `applies` carries the
+    /// trailing-error guard that this wrapper must not bypass.
+    struct GuardedDelegate;
+
+    impl Operation<Session, Effect> for GuardedDelegate {
+        fn name(&self) -> &'static str {
+            "guarded"
+        }
+    }
+
+    #[async_trait]
+    impl Inference<Session, Effect> for GuardedDelegate {
+        fn applies(&self, conversation: &Conversation) -> bool {
+            trailing_error(conversation).is_none()
+        }
+
+        async fn infer(
+            &self,
+            _session: &Session,
+            _conversation: &Conversation,
+            _input: InferenceInput,
+            _emit: &Emitter,
+        ) -> Result<OperationResult<Effect>> {
+            Ok(OperationResult::NotApplicable)
+        }
+    }
+
+    #[test]
+    fn a_trailing_error_stops_inference() {
+        let forwarding = ForwardingInference::create(GuardedDelegate, |_| true);
+
+        let errored = Conversation::new_unvalidated([
+            Message::user().with_text("hello"),
+            Message::assistant()
+                .with_error(MessageErrorKind::ContextLengthExceeded, "context overflow"),
+        ]);
+        assert!(
+            !forwarding.applies(&errored),
+            "inference must not be re-entered after a trailing error"
+        );
+
+        let normal = Conversation::new_unvalidated([Message::user().with_text("hello")]);
+        assert!(
+            forwarding.applies(&normal),
+            "a normal conversation should be unaffected"
+        );
     }
 }
