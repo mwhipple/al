@@ -122,9 +122,13 @@ pub async fn cli_input<S:Sinker>(
         }
      }
 
-    if unrecoverable.is_some() {
-        // `process_from_user` has already settled the renderer, so ending the
-        // process here loses nothing.
+    if let Some(kind) = unrecoverable {
+        // `process_from_user` has already settled the renderer, and the
+        // renderer has already shown the error itself (including the
+        // context-length guidance), so this is an ancillary diagnostic on
+        // stderr rather than a session message. It deliberately does not
+        // suggest retrying, which would contradict that rendering.
+        eprintln!("Unrecoverable error ({kind:?}); ending the run.");
         std::process::exit(EXIT_UNRECOVERABLE_ERROR);
     }
 
