@@ -48,6 +48,7 @@
 //! it should likely be translated to an appropriate session message
 //! sent over stdout, but could also be complemented by a
 //! a stderr diagnostic (log) message.
+use crate::recoverability::Recoverability;
 use crate::runtime::{Runtime, Sinker};
 
 use anyhow::Result;
@@ -65,6 +66,17 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+/// Process exit status used when a run ends on an unrecoverable error.
+///
+/// A normal exit is 0 and an `Err` returned from `main` is 1, so this is
+/// distinct from both. It gives whatever drives `al` from a script a signal
+/// that the run ended on an error that continuing could not recover from,
+/// and that a subsequent session may be able to proceed.
+///
+/// The value follows `EX_TEMPFAIL` from sysexits.h, which carries the same
+/// "failed here, but retrying elsewhere may succeed" meaning.
+pub const EXIT_UNRECOVERABLE_ERROR: i32 = 75;
+
 /// Produce an input driven by the CLI
 /// which will call `runtime` and respect `cancel`.
 ///
@@ -74,7 +86,9 @@ pub async fn cli_input<S:Sinker>(
     mut runtime: Runtime<S>,
     cancel: CancellationToken,
 ) -> Result<()> {
+    let recoverability = Recoverability::default();
     let mut lines = stdin_lines();
+    let mut unrecoverable: Option<MessageErrorKind> = None;
     loop {
         if cancel.is_cancelled() {
             break;
@@ -97,14 +111,23 @@ pub async fn cli_input<S:Sinker>(
         }
         let session = runtime.process_from_user(&prompt).await
             .map_err(anyhow::Error::from)?;
-        if session.conversation().is_some_and(|conv|
-            conv.last().is_some_and(|message|
-                message.error_kind().is_some()
-            )
+        if let Some(kind) = session.conversation().and_then(|conv|
+            conv.last().and_then(|message| message.error_kind())
         ) {
-            println!("Request failed. Send another message to retry.")
+            if recoverability.is_unrecoverable(&kind) {
+                unrecoverable = Some(kind);
+                break;
+            }
+            println!("Request failed. Send another message to retry.");
         }
      }
+
+    if unrecoverable.is_some() {
+        // `process_from_user` has already settled the renderer, so ending the
+        // process here loses nothing.
+        std::process::exit(EXIT_UNRECOVERABLE_ERROR);
+    }
+
     Ok(())
 }
 
