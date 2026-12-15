@@ -129,6 +129,10 @@ pub async fn cli_input<S:Sinker>(
         // stderr rather than a session message. It deliberately does not
         // suggest retrying, which would contradict that rendering.
         eprintln!("Unrecoverable error ({kind:?}); ending the run.");
+        // Release the provider (and with it the backend context) before
+        // exiting, so that process teardown does not run the backend's
+        // cleanup assertions against a context that is still in use.
+        drop(runtime);
         std::process::exit(EXIT_UNRECOVERABLE_ERROR);
     }
 
