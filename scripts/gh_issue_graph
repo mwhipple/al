@@ -205,20 +205,11 @@ graphql() {
 
 # parse_issue_url URL -> sets P_OWNER P_REPO P_NUMBER, returns 1 if not an issue URL
 parse_issue_url() {
-  local u="$1" rest
-  case "$u" in
-    https://github.com/*/*/issues/*) ;;
-    *) return 1 ;;
-  esac
-  rest="${u#https://github.com/}"
-  P_OWNER="${rest%%/*}"
-  rest="${rest#*/}"
-  P_REPO="${rest%%/*}"
-  rest="${rest#*/}"
-  P_NUMBER="${rest#issues/}"
-  case "$P_NUMBER" in
-    ''|*[!0-9]*) return 1 ;;
-  esac
+  local u="$1"
+  [[ "$u" =~ ^https://github\.com/([^/]+)/([^/]+)/issues/([0-9]+)$ ]] || return 1
+  P_OWNER="${BASH_REMATCH[1]}"
+  P_REPO="${BASH_REMATCH[2]}"
+  P_NUMBER="${BASH_REMATCH[3]}"
   return 0
 }
 
