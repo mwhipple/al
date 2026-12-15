@@ -219,6 +219,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 WORKLIST="$WORK_DIR/worklist"
 DONE="$WORK_DIR/done"
 RECORDS="$WORK_DIR/records.jsonl"
+# `:` is the null command; redirecting its empty output creates each working
+# file if it is absent and truncates it if it already exists. All three are
+# truncated here so that every run starts from empty state.
 : > "$WORKLIST"
 : > "$DONE"
 : > "$RECORDS"
