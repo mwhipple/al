@@ -89,6 +89,16 @@ enum ErrorAction {
     EndRun,
 }
 
+/// The recoverability policy for this instance.
+///
+/// A context overflow ends the run while every other kind may continue. This
+/// is instance configuration rather than a default on the handler itself, so
+/// that [Recoverability] stays indifferent to specific error kinds and the
+/// full policy is present during construction.
+fn instance_recoverability() -> Recoverability {
+    Recoverability::new(|kind| !matches!(kind, MessageErrorKind::ContextLengthExceeded))
+}
+
 /// Decide what to do after `kind` was observed as a trailing error.
 ///
 /// The classification comes entirely from `recoverability`, so no error kind
@@ -110,7 +120,7 @@ pub async fn cli_input<S:Sinker>(
     mut runtime: Runtime<S>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let recoverability = Recoverability::default();
+    let recoverability = instance_recoverability();
     let mut lines = stdin_lines();
     let mut unrecoverable: Option<MessageErrorKind> = None;
     loop {
@@ -245,7 +255,7 @@ mod tests {
     /// case is exercised here by supplying the predicate directly.
     #[test]
     fn unrecoverable_errors_end_the_run() {
-        let recoverability = Recoverability::default();
+        let recoverability = instance_recoverability();
         assert_eq!(
             error_action(&MessageErrorKind::ContextLengthExceeded, &recoverability),
             ErrorAction::EndRun
@@ -254,7 +264,7 @@ mod tests {
 
     #[test]
     fn recoverable_errors_keep_the_session_going() {
-        let recoverability = Recoverability::default();
+        let recoverability = instance_recoverability();
         for kind in [
             MessageErrorKind::Authentication,
             MessageErrorKind::CreditsExhausted,
