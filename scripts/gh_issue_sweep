@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+#
+# gh_issue_sweep - run a full issue-relationship sweep over a repository.
+#
+# This is a thin wrapper around gh_issue_graph whose only added behaviour is
+# resolving OWNER/REPO from the origin remote, so a sweep of the repository
+# you are standing in needs no arguments. Everything else is delegated.
+
+set -euo pipefail
+
+PROG="${0##*/}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+GRAPH="$HERE/gh_issue_graph"
+
+REPO=""
+STATES=""
+PAGE_SIZE=""
+
+usage() {
+  cat <<'USAGE'
+Usage: gh_issue_sweep [options]
+
+Emit every issue-relationship subgraph in a repository, including
+singletons, so the full graph is reachable without hand-writing GraphQL.
+
+This wraps gh_issue_graph; the only added behaviour is resolving the
+repository from the origin remote. See gh_issue_graph --help for the
+output shape and the relationship types in scope.
+
+Options:
+  --repo OWNER/REPO   repository to sweep (default: the origin remote)
+  --states LIST       states for the enumerated set: open, closed
+                      (default: open,closed)
+  --page-size N       page size for GraphQL connections (1-100, default: 100)
+  -h, --help          show this message
+
+Requires: gh (authenticated) and jq.
+USAGE
+}
+
+die() {
+  echo "$PROG: $*" >&2
+  exit 1
+}
+
+# Print OWNER/REPO for the origin remote, or fail. Handles both the scp-like
+# SSH form (git@github.com:owner/repo.git) and the URL form.
+origin_repo() {
+  local url path
+  url="$(git config --get remote.origin.url 2>/dev/null)" || true
+  [ -n "$url" ] || die "could not read remote.origin.url; pass --repo OWNER/REPO"
+
+  case "$url" in
+    *://*) path="${url#*://}"; path="${path#*/}" ;;
+    *:*/*) path="${url#*:}" ;;
+    *) die "unrecognised remote URL: $url" ;;
+  esac
+
+  path="${path%.git}"
+  case "$path" in
+    */*) ;;
+    *) die "remote URL does not name OWNER/REPO: $url" ;;
+  esac
+  printf '%s' "$path"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo)
+      [ $# -ge 2 ] || die "--repo requires a value"
+      REPO="$2"
+      shift 2
+      ;;
+    --states)
+      [ $# -ge 2 ] || die "--states requires a value"
+      STATES="$2"
+      shift 2
+      ;;
+    --page-size)
+      [ $# -ge 2 ] || die "--page-size requires a value"
+      PAGE_SIZE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1"
+      ;;
+  esac
+done
+
+[ -x "$GRAPH" ] || die "gh_issue_graph not found or not executable: $GRAPH"
+
+if [ -z "$REPO" ]; then
+  REPO="$(origin_repo)"
+fi
+
+case "$REPO" in
+  */*) ;;
+  *) die "--repo must be OWNER/REPO: $REPO" ;;
+esac
+
+set -- --repo "$REPO"
+if [ -n "$STATES" ]; then
+  set -- "$@" --states "$STATES"
+fi
+if [ -n "$PAGE_SIZE" ]; then
+  set -- "$@" --page-size "$PAGE_SIZE"
+fi
+
+exec "$GRAPH" "$@"

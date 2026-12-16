@@ -6,10 +6,11 @@
 
 Nothing outside of what has been explicitly mentioned should be implemented.
 
-Regardless of how easy it may seem to implement something there are long term costs
-that need to be accounted for. If something is not requested then defer it,
-if there's perceived risk in deferring it, then raise a question so that the
-requirements can be updated accordingly.
+Regardless of how easy it may seem to do something, any behavior poses
+longer term risks and costs. If something has not been clearly
+requested then ignore or defer it. If there's perceived risk in
+deferring it, then raise a question so that the requirements can be
+updated accordingly.
 
 See also:
 - Hyrum's Law
