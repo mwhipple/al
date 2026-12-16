@@ -1,0 +1,89 @@
+# GitHub issue relationship scripts
+
+Two scripts for reading the relationships between GitHub issues. Both are thin
+facades over the GraphQL API reached through the already authenticated `gh`
+CLI, so there is no token handling and no HTTP client to configure.
+
+They support this repository's tooling rather than being part of the `al`
+crate, which is why they are scripts and not Rust.
+
+| script | purpose |
+|---|---|
+| `gh_issue_graph` | emit `(from, to, type)` triples for a set of seeds or a whole repository |
+| `gh_issue_sweep` | sweep every issue in a repository, resolving it from the `origin` remote |
+
+`gh_issue_sweep` adds nothing but remote resolution; everything else is
+`gh_issue_graph`, and `gh_issue_graph --help` is the authoritative reference
+for the output shape.
+
+## Usage
+
+```console
+# every subgraph in the current repository
+scripts/gh_issue_sweep
+
+# every subgraph in a named repository
+scripts/gh_issue_sweep --repo OWNER/REPO
+
+# only open issues in the enumerated set
+scripts/gh_issue_sweep --states open
+
+# the subgraph a single issue belongs to
+scripts/gh_issue_graph OWNER/REPO#NUMBER
+```
+
+## Output shape
+
+Output is TSV. The first three columns are the triple; the next two record the
+state of each endpoint and the last records the subgraph the row belongs to:
+
+```
+from  to  type  from_state  to_state  component
+```
+
+`from` is the issue whose relationship field was read and `type` is that field
+name. Identity is the issue URL rather than the number, because numbers collide
+across repositories.
+
+Mirror pairs appear by design: `#40 blocking #7` and `#7 blockedBy #40` are the
+same underlying relation read from two ends, and both are emitted because the
+type carries the direction. Collapsing them is a rendering concern and is
+deliberately not done here.
+
+Rows are grouped by `component`, which numbers the connected components of the
+undirected projection of the edge set. Issues with no relationships are emitted
+as singleton components with empty `to` and `type`, so a sweep accounts for
+every issue rather than only the linked ones.
+
+Ordering is imposed locally because the API offers no order-by-number:
+components are ordered by their lowest issue number and rows within one by
+issue number.
+
+## Relationship types
+
+In scope: `blockedBy` `blocking` `parent` `relatesTo` `subIssues`
+`trackedIssues` `trackedInIssues`
+
+Excluded: `linkedBranches` and `closedByPullRequestsReferences`. Both are
+relation-bearing on `Issue` but target branches and pull requests rather than
+issues, so they cannot form an issue-to-issue triple. The exclusion is recorded
+in the output header rather than applied silently.
+
+Cross-references are also out of scope. They are mention-driven and
+self-feeding, so including them would make the tool's output change the graph
+it reports.
+
+## Criteria filtering
+
+`--states` selects the enumerated set only and never prunes edges. A closed
+issue reached by traversal is kept with its state recorded, so filtering to
+open issues does not sever a chain that runs through a closed issue.
+
+This is a default rather than a constraint. The alternative — dropping edges
+that touch a filtered-out issue — would silently change the shape of the graph
+rather than just the set of issues asked for.
+
+## Requirements
+
+`gh` (authenticated) and `jq`. Connections are paginated to exhaustion, since
+a truncated page would yield an incomplete subgraph.
