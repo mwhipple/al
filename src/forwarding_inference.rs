@@ -22,7 +22,8 @@ use oi_kit_agent::{
         Inference,
         InferenceInput,
         Operation,
-       OperationResult,
+        OperationResult,
+        trailing_error,
     },
 };
 use oi_kit_provider_types::{
@@ -31,13 +32,26 @@ use oi_kit_provider_types::{
 };
 use std::marker::PhantomData;
 
+/// Checks that are typically required before inference may be re-entered.
+///
+/// These are supplied as configuration of the applier during construction (see
+/// [`ForwardingInference::create`]) instead of being reached for on the
+/// delegate, which keeps the checks cohesive and lets them be extended without
+/// changing the delegate.
+fn required_checks(conversation: &Conversation) -> bool {
+    trailing_error(conversation).is_none()
+}
+
 pub struct ForwardingInference<S: MachineSession, E: InferenceEffect, I: Inference<S, E>> {
     session_type: PhantomData<S>,
     effect_type: PhantomData<E>,
 
     /// The underlying inference implementation.
     delegate: I,
-    applier: fn(&Conversation) -> bool,
+    /// The caller-supplied applier composed with [`required_checks`] at
+    /// construction time, so the full check set is settled once here rather
+    /// than being re-derived (and split with the delegate) on every call.
+    applier: Box<dyn Fn(&Conversation) -> bool + Send + Sync>,
 }
 impl<S, E, I> ForwardingInference<S, E, I> where
     S: MachineSession,
@@ -49,7 +63,9 @@ impl<S, E, I> ForwardingInference<S, E, I> where
             session_type: PhantomData,
             effect_type: PhantomData,
             delegate,
-            applier,
+            applier: Box::new(move |conversation| {
+                applier(conversation) && required_checks(conversation)
+            }),
         }
     }
 }
@@ -73,10 +89,7 @@ impl<S, E, I> Inference<S, E> for ForwardingInference<S, E, I> where
 {
 
     fn applies(&self, conversation: &Conversation) -> bool {
-        // The delegate carries the guards (notably the trailing-error check in
-        // InferenceRunner::applies), so consulting only the applier would let
-        // inference be re-entered after an error and loop indefinitely.
-        (self.applier)(conversation) && self.delegate.applies(conversation)
+        (self.applier)(conversation)
     }
 
     async fn infer(
@@ -101,8 +114,9 @@ mod tests {
     use oi_kit_agent::operation::trailing_error;
     use oi_kit_provider_types::conversation::message::{Message, MessageErrorKind};
 
-    /// Stand-in for `InferenceRunner`, whose `applies` carries the
-    /// trailing-error guard that this wrapper must not bypass.
+    /// Stand-in for `InferenceRunner`. The trailing-error guard exercised
+    /// here is supplied by [`required_checks`] via the constructor, not by
+    /// the delegate, so this delegate deliberately does not carry it.
     struct GuardedDelegate;
 
     impl Operation<Session, Effect> for GuardedDelegate {
