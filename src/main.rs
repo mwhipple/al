@@ -69,6 +69,7 @@ mod llama_template;
 mod recoverability;
 mod runtime;
 mod session;
+mod session_store;
 mod shell;
 
 /// Launch al.
