@@ -12,10 +12,14 @@
 //!
 //! This module is locally a leaf: it depends on the provider types and serde,
 //! but on nothing else in the crate.
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use oi_kit_providers::conversation::message::{Message, MessageUsage};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 /// The version of the record format written by this module.
 ///
@@ -88,6 +92,72 @@ pub enum Record {
     Usage { usage: MessageUsage },
 }
 
+/// An append-only store for a single session log.
+///
+/// The log is authoritative; any in-memory view is a replayed projection of it.
+pub struct SessionStore {
+    /// The open log, held for the lifetime of the store.
+    file: File,
+    /// The path to the session log.
+    pub path: PathBuf,
+}
+
+impl SessionStore {
+    /// Create a new session log within `directory` and write the creation record.
+    ///
+    /// The file is named for the session identifier and opened exclusively,
+    /// so an existing log is never silently overwritten.
+    pub fn create(directory: &Path, metadata: SessionMetadata) -> Result<Self> {
+        metadata.validate()?;
+        fs::create_dir_all(directory)
+            .with_context(|| format!("create session directory {}", directory.display()))?;
+        let id = Uuid::new_v4().to_string();
+        let path = directory.join(format!("{id}.jsonl"));
+        let mut options = OpenOptions::new();
+        options.read(true).append(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(&path)
+            .with_context(|| format!("create session {}", path.display()))?;
+        let created_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("session clock precedes the unix epoch")?;
+        let mut store = Self {
+            file,
+            path: path.clone(),
+        };
+        store.write_records(&[Record::Created {
+            version: FORMAT_VERSION,
+            id,
+            created_at: created_at.as_secs(),
+            metadata,
+        }])?;
+        Ok(store)
+    }
+
+    /// Append one JSON line per record and flush.
+    fn write_records(&mut self, records: &[Record]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        // Encode before touching the file so a failure cannot leave a partial line.
+        let mut bytes = Vec::new();
+        for record in records {
+            serde_json::to_writer(&mut bytes, record)
+                .with_context(|| format!("encode session record for {}", self.path.display()))?;
+            bytes.push(b'\n');
+        }
+        self.file
+            .write_all(&bytes)
+            .and_then(|()| self.file.flush())
+            .with_context(|| format!("append session {}", self.path.display()))?;
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +259,39 @@ mod tests {
         let mut metadata = sample_metadata();
         metadata.model = String::new();
         assert!(metadata.validate().is_err());
+    }
+
+    #[test]
+    fn create_writes_the_creation_record_first() {
+        let directory = std::env::temp_dir().join(format!("al-session-{}", Uuid::new_v4()));
+        let store =
+            SessionStore::create(&directory, sample_metadata()).expect("store should be created");
+        let contents = fs::read_to_string(&store.path).expect("session log should be readable");
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "a new session should hold exactly one record"
+        );
+        let Record::Created {
+            version,
+            id,
+            metadata,
+            ..
+        } = serde_json::from_str(lines[0]).expect("first line should be a record")
+        else {
+            panic!("first line should be creation metadata");
+        };
+        assert_eq!(version, FORMAT_VERSION);
+        assert_eq!(
+            id,
+            store
+                .path
+                .file_stem()
+                .expect("session file should have a stem")
+                .to_string_lossy()
+        );
+        assert_eq!(metadata, sample_metadata());
+        fs::remove_dir_all(&directory).ok();
     }
 }
