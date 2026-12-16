@@ -48,6 +48,7 @@
 //! it should likely be translated to an appropriate session message
 //! sent over stdout, but could also be complemented by a
 //! a stderr diagnostic (log) message.
+use crate::recoverability::Recoverability;
 use crate::runtime::{Runtime, Sinker};
 
 use anyhow::Result;
@@ -65,6 +66,51 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+/// Process exit status used when a run ends on an unrecoverable error.
+///
+/// A normal exit is 0 and an `Err` returned from `main` is 1, so this is
+/// distinct from both. It gives whatever drives `al` from a script a signal
+/// that the run ended on an error that continuing could not recover from,
+/// and that a subsequent session may be able to proceed.
+///
+/// The value follows `EX_TEMPFAIL` from sysexits.h, which carries the same
+/// "failed here, but retrying elsewhere may succeed" meaning.
+pub const EXIT_UNRECOVERABLE_ERROR: i32 = 75;
+
+/// What to do after a turn ended in an error.
+///
+/// This is separated from [cli_input] so the decision can be exercised
+/// without a model and without running [std::process::exit].
+#[derive(Debug, PartialEq, Eq)]
+enum ErrorAction {
+    /// The session may continue, so the user is invited to send another message.
+    Continue,
+    /// The run must end, exiting with [EXIT_UNRECOVERABLE_ERROR].
+    EndRun,
+}
+
+/// The recoverability policy for this instance.
+///
+/// A context overflow ends the run while every other kind may continue. This
+/// is instance configuration rather than a default on the handler itself, so
+/// that [Recoverability] stays indifferent to specific error kinds and the
+/// full policy is present during construction.
+fn instance_recoverability() -> Recoverability {
+    Recoverability::new(|kind| !matches!(kind, MessageErrorKind::ContextLengthExceeded))
+}
+
+/// Decide what to do after `kind` was observed as a trailing error.
+///
+/// The classification comes entirely from `recoverability`, so no error kind
+/// is special-cased here and the behavior can be adjusted programmatically.
+fn error_action(kind: &MessageErrorKind, recoverability: &Recoverability) -> ErrorAction {
+    if recoverability.is_unrecoverable(kind) {
+        ErrorAction::EndRun
+    } else {
+        ErrorAction::Continue
+    }
+}
+
 /// Produce an input driven by the CLI
 /// which will call `runtime` and respect `cancel`.
 ///
@@ -74,7 +120,9 @@ pub async fn cli_input<S:Sinker>(
     mut runtime: Runtime<S>,
     cancel: CancellationToken,
 ) -> Result<()> {
+    let recoverability = instance_recoverability();
     let mut lines = stdin_lines();
+    let mut unrecoverable: Option<MessageErrorKind> = None;
     loop {
         if cancel.is_cancelled() {
             break;
@@ -97,14 +145,35 @@ pub async fn cli_input<S:Sinker>(
         }
         let session = runtime.process_from_user(&prompt).await
             .map_err(anyhow::Error::from)?;
-        if session.conversation().is_some_and(|conv|
-            conv.last().is_some_and(|message|
-                message.error_kind().is_some()
-            )
+        if let Some(kind) = session.conversation().and_then(|conv|
+            conv.last().and_then(|message| message.error_kind())
         ) {
-            println!("Request failed. Send another message to retry.")
+            match error_action(&kind, &recoverability) {
+                ErrorAction::EndRun => {
+                    unrecoverable = Some(kind);
+                    break;
+                }
+                ErrorAction::Continue => {
+                    println!("Request failed. Send another message to retry.");
+                }
+            }
         }
      }
+
+    if let Some(kind) = unrecoverable {
+        // `process_from_user` has already settled the renderer, and the
+        // renderer has already shown the error itself (including the
+        // context-length guidance), so this is an ancillary diagnostic on
+        // stderr rather than a session message. It deliberately does not
+        // suggest retrying, which would contradict that rendering.
+        eprintln!("Unrecoverable error ({kind:?}); ending the run.");
+        // Release the provider (and with it the backend context) before
+        // exiting, so that process teardown does not run the backend's
+        // cleanup assertions against a context that is still in use.
+        drop(runtime);
+        std::process::exit(EXIT_UNRECOVERABLE_ERROR);
+    }
+
     Ok(())
 }
 
@@ -174,5 +243,49 @@ impl Sinker for Rendererer {
            println!();
            Ok::<_, io::Error>(())
        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// End-to-end verification can only produce the error the backend
+    /// actually raises (a context overflow), so the recoverable corner
+    /// case is exercised here by supplying the predicate directly.
+    #[test]
+    fn unrecoverable_errors_end_the_run() {
+        let recoverability = instance_recoverability();
+        assert_eq!(
+            error_action(&MessageErrorKind::ContextLengthExceeded, &recoverability),
+            ErrorAction::EndRun
+        );
+    }
+
+    #[test]
+    fn recoverable_errors_keep_the_session_going() {
+        let recoverability = instance_recoverability();
+        for kind in [
+            MessageErrorKind::Authentication,
+            MessageErrorKind::CreditsExhausted,
+            MessageErrorKind::ResourceExhausted,
+            MessageErrorKind::Other,
+        ] {
+            assert_eq!(
+                error_action(&kind, &recoverability),
+                ErrorAction::Continue,
+                "{kind:?} should not end the run"
+            );
+        }
+    }
+
+    #[test]
+    fn a_supplied_predicate_can_make_the_overflow_recoverable() {
+        let recoverability = Recoverability::new(|_| true);
+        assert_eq!(
+            error_action(&MessageErrorKind::ContextLengthExceeded, &recoverability),
+            ErrorAction::Continue,
+            "the decision should follow the supplied configuration"
+        );
     }
 }

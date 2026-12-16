@@ -66,6 +66,7 @@ mod delegating_provider;
 mod forwarding_inference;
 mod llama_cpp_generator;
 mod llama_template;
+mod recoverability;
 mod runtime;
 mod session;
 mod shell;
