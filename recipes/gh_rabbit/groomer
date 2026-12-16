@@ -14,6 +14,9 @@ All relevant information for this work should be captured in tickets using the `
     - If there remain unclear or unanswered aspects, then reiterate those comments
   - If the work in the ticket is clear, change the ticket status to Ready.
     - Add a comment with any information that could streamline implementation.
+    - Using the size estimate information here: https://github.com/mwhipple/al/discussions/74#discussioncomment-20456951
+      - If no estimate exists, add one based on the grooming analysis.
+      - If an estimate exists but the analysis disagrees with the estimate, add a comment with the rationale.
   - If there are open questions or issues with the ticket, perform in order:
     - Submit comments to the ticket with questions or suggesttions
     - Change ticket status to Blocked
