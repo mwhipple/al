@@ -481,4 +481,118 @@ mod tests {
         assert!(SessionStore::open(&path).is_err());
         fs::remove_dir_all(&directory).ok();
     }
+
+    /// Drive the full write-then-replay path against the bar this ticket sets
+    /// for the stored artifact.
+    ///
+    /// This is deliberately narrow rather than end to end: it exercises the
+    /// store directly instead of running `al` against a live model, per the
+    /// ticket comment directing that validation not depend on a running agent.
+    #[test]
+    fn a_written_log_carries_what_an_efficiency_analysis_needs() {
+        use oi_kit_providers::conversation::message::MessageMetadata;
+        use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
+
+        let directory = fixture_directory("lifecycle");
+        let mut store =
+            SessionStore::create(&directory, sample_metadata()).expect("store should be created");
+        let path = store.path.clone();
+
+        let prompt = Message::user().with_text("list the files");
+        let reply = Message::assistant()
+            .with_content(MessageContentBlock::tool_request(
+                "call-1",
+                Ok(CallToolRequestParams::new("shell").with_arguments(
+                    serde_json::json!({ "command": "ls" })
+                        .as_object()
+                        .expect("tool arguments should be an object")
+                        .clone(),
+                )),
+            ))
+            .with_content(MessageContentBlock::tool_response(
+                "call-1",
+                Ok(CallToolResult::success(vec![ContentBlock::text(
+                    "Cargo.toml",
+                )])),
+            ))
+            .with_metadata(MessageMetadata {
+                usage: Some(Box::new(MessageUsage {
+                    elapsed_ms: Some(1234),
+                    time_to_first_token_ms: Some(56),
+                    ..MessageUsage::default()
+                })),
+                ..MessageMetadata::default()
+            });
+
+        store
+            .write_records(&[
+                Record::Message {
+                    message: prompt.clone(),
+                },
+                Record::Message {
+                    message: reply.clone(),
+                },
+            ])
+            .expect("records should be appended");
+        drop(store);
+
+        // Every line of the artifact is a record, which is what lets a later
+        // session parse the file without any reader beyond serde.
+        let contents = fs::read_to_string(&path).expect("session log should be readable");
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "the log should hold the creation record plus two messages"
+        );
+        for (index, line) in lines.iter().enumerate() {
+            serde_json::from_str::<Record>(line)
+                .unwrap_or_else(|e| panic!("line {} should parse as a record: {e}", index + 1));
+        }
+
+        // Replaying is how a subsequent session would read the artifact back.
+        let reopened = SessionStore::open(&path).expect("session log should reopen");
+        assert_eq!(
+            reopened.session.id,
+            path.file_stem()
+                .expect("session file should have a stem")
+                .to_string_lossy()
+        );
+        assert!(
+            reopened.session.created_at > 0,
+            "the session should be timestamped"
+        );
+        // Model and configuration arrive as a discrete event rather than being
+        // smeared across the message records.
+        assert_eq!(reopened.session.metadata, sample_metadata());
+        assert_eq!(reopened.session.metadata.context_size, Some(2048));
+
+        let messages = reopened.session.conversation.messages();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].created > 0, "messages should be timestamped");
+        let reply = &messages[1];
+        assert!(
+            reply
+                .content
+                .iter()
+                .any(|block| block.as_tool_request().is_some()),
+            "the tool request should survive the round trip"
+        );
+        assert!(
+            reply
+                .content
+                .iter()
+                .any(|block| block.as_tool_response().is_some()),
+            "the tool response should survive the round trip"
+        );
+        let usage = reply
+            .metadata
+            .usage
+            .as_ref()
+            .expect("the reply should carry usage");
+        assert_eq!(usage.elapsed_ms, Some(1234));
+        assert_eq!(usage.time_to_first_token_ms, Some(56));
+
+        fs::remove_dir_all(&directory).ok();
+    }
 }
