@@ -32,34 +32,86 @@ pub const FORMAT_VERSION: u32 = 1;
 /// This is deliberately limited to what the program already holds - the
 /// provider and model in use, plus the configuration that shaped the run -
 /// rather than being an open-ended expansion.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// The fields are private and every value is produced either by
+/// [SessionMetadata::new] or by deserialization, both of which enforce the
+/// same invariants, so an instance that could not describe a usable session
+/// cannot be created in the first place rather than being rejected afterwards.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SessionMetadata {
     /// The working directory the session ran from.
-    pub cwd: PathBuf,
+    cwd: PathBuf,
     /// The name of the provider used for inference.
-    pub provider: String,
+    provider: String,
     /// The model requested for inference.
-    pub model: String,
+    model: String,
     /// The owner of the repository the model was resolved from.
-    pub model_owner: String,
+    model_owner: String,
     /// The repository the model was resolved from.
-    pub model_repo: String,
+    model_repo: String,
     /// The model file within that repository.
-    pub model_file: String,
+    model_file: String,
     /// The local path to the model file.
-    pub model_path: PathBuf,
+    model_path: PathBuf,
     /// The context size allocated for the run.
     ///
     /// This is carried here rather than read from `ModelConfig` because that
     /// type marks its own context limit as skipped during serialization.
-    pub context_size: Option<u32>,
+    context_size: Option<u32>,
     /// The system prompt applied to the session.
-    pub system_prompt: Option<String>,
+    system_prompt: Option<String>,
+}
+
+/// The on-the-wire shape of [SessionMetadata].
+///
+/// Deserialization is routed through this type and on into
+/// [SessionMetadata::new], so a log carrying metadata that could not describe
+/// a usable session is rejected at the boundary instead of yielding an invalid
+/// value.
+#[derive(Deserialize)]
+struct SessionMetadataRepr {
+    cwd: PathBuf,
+    provider: String,
+    model: String,
+    model_owner: String,
+    model_repo: String,
+    model_file: String,
+    model_path: PathBuf,
+    context_size: Option<u32>,
+    system_prompt: Option<String>,
 }
 
 impl SessionMetadata {
-    /// Reject metadata that could not describe a usable session.
-    pub fn validate(&self) -> Result<()> {
+    /// Build metadata, rejecting anything that could not describe a usable session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        cwd: PathBuf,
+        provider: String,
+        model: String,
+        model_owner: String,
+        model_repo: String,
+        model_file: String,
+        model_path: PathBuf,
+        context_size: Option<u32>,
+        system_prompt: Option<String>,
+    ) -> Result<Self> {
+        let metadata = Self {
+            cwd,
+            provider,
+            model,
+            model_owner,
+            model_repo,
+            model_file,
+            model_path,
+            context_size,
+            system_prompt,
+        };
+        metadata.check()?;
+        Ok(metadata)
+    }
+
+    /// The invariants every [SessionMetadata] must satisfy.
+    fn check(&self) -> Result<()> {
         if !self.cwd.is_absolute() {
             bail!("session working directory must be absolute");
         }
@@ -67,6 +119,37 @@ impl SessionMetadata {
             bail!("session provider and model must not be empty");
         }
         Ok(())
+    }
+}
+
+impl TryFrom<SessionMetadataRepr> for SessionMetadata {
+    type Error = anyhow::Error;
+
+    fn try_from(repr: SessionMetadataRepr) -> Result<Self> {
+        Self::new(
+            repr.cwd,
+            repr.provider,
+            repr.model,
+            repr.model_owner,
+            repr.model_repo,
+            repr.model_file,
+            repr.model_path,
+            repr.context_size,
+            repr.system_prompt,
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionMetadata {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let repr = SessionMetadataRepr::deserialize(deserializer)?;
+        match Self::try_from(repr) {
+            Ok(metadata) => Ok(metadata),
+            Err(error) => Err(serde::de::Error::custom(error)),
+        }
     }
 }
 
@@ -149,7 +232,6 @@ fn replay(file: &File) -> Result<StoredSession> {
                 else {
                     bail!("first session record must be creation metadata");
                 };
-                metadata.validate()?;
                 session = Some(StoredSession {
                     id,
                     created_at,
@@ -181,7 +263,6 @@ impl SessionStore {
     /// The file is named for the session identifier and opened exclusively,
     /// so an existing log is never silently overwritten.
     pub fn create(directory: &Path, metadata: SessionMetadata) -> Result<Self> {
-        metadata.validate()?;
         fs::create_dir_all(directory)
             .with_context(|| format!("create session directory {}", directory.display()))?;
         let id = Uuid::new_v4().to_string();
@@ -265,18 +346,27 @@ mod tests {
     use oi_kit_providers::conversation::message::MessageContentBlock;
     use rmcp::model::Role;
 
+    fn metadata_with(cwd: PathBuf, provider: &str, model: &str) -> Result<SessionMetadata> {
+        SessionMetadata::new(
+            cwd,
+            provider.to_string(),
+            model.to_string(),
+            "unsloth".to_string(),
+            "Qwen3.6-35B-A3B-GGUF".to_string(),
+            "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf".to_string(),
+            PathBuf::from("/tmp/models/Qwen3.6-35B-A3B-UD-Q4_K_S.gguf"),
+            Some(2048),
+            Some("You are Al, my personal AI assistant.".to_string()),
+        )
+    }
+
     fn sample_metadata() -> SessionMetadata {
-        SessionMetadata {
-            cwd: PathBuf::from("/tmp/al-session"),
-            provider: "Test".to_string(),
-            model: "Qwen3.6-35B-A3B-GGUF".to_string(),
-            model_owner: "unsloth".to_string(),
-            model_repo: "Qwen3.6-35B-A3B-GGUF".to_string(),
-            model_file: "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf".to_string(),
-            model_path: PathBuf::from("/tmp/models/Qwen3.6-35B-A3B-UD-Q4_K_S.gguf"),
-            context_size: Some(2048),
-            system_prompt: Some("You are Al, my personal AI assistant.".to_string()),
-        }
+        metadata_with(
+            PathBuf::from("/tmp/al-session"),
+            "Test",
+            "Qwen3.6-35B-A3B-GGUF",
+        )
+        .expect("sample metadata should describe a usable session")
     }
 
     fn round_trip(record: &Record) -> Record {
@@ -340,26 +430,51 @@ mod tests {
     }
 
     #[test]
-    fn validate_accepts_complete_metadata() {
-        assert!(sample_metadata().validate().is_ok());
+    fn construction_accepts_complete_metadata() {
+        assert!(
+            metadata_with(
+                PathBuf::from("/tmp/al-session"),
+                "Test",
+                "Qwen3.6-35B-A3B-GGUF"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
-    fn validate_rejects_relative_cwd() {
-        let mut metadata = sample_metadata();
-        metadata.cwd = PathBuf::from("relative/path");
-        assert!(metadata.validate().is_err());
+    fn construction_rejects_relative_cwd() {
+        assert!(
+            metadata_with(PathBuf::from("relative/path"), "Test", "Qwen3.6-35B-A3B-GGUF").is_err()
+        );
     }
 
     #[test]
-    fn validate_rejects_empty_provider_or_model() {
-        let mut metadata = sample_metadata();
-        metadata.provider = "   ".to_string();
-        assert!(metadata.validate().is_err());
+    fn construction_rejects_empty_provider_or_model() {
+        assert!(
+            metadata_with(PathBuf::from("/tmp/al-session"), "   ", "Qwen3.6-35B-A3B-GGUF").is_err()
+        );
+        assert!(metadata_with(PathBuf::from("/tmp/al-session"), "Test", "").is_err());
+    }
 
-        let mut metadata = sample_metadata();
-        metadata.model = String::new();
-        assert!(metadata.validate().is_err());
+    /// Deserialization is the other way a value comes into existence, so it has
+    /// to enforce the same invariants as construction.
+    #[test]
+    fn deserialization_rejects_metadata_that_could_not_describe_a_session() {
+        let encoded = serde_json::json!({
+            "type": "metadata",
+            "metadata": {
+                "cwd": "relative/path",
+                "provider": "Test",
+                "model": "Qwen3.6-35B-A3B-GGUF",
+                "model_owner": "unsloth",
+                "model_repo": "Qwen3.6-35B-A3B-GGUF",
+                "model_file": "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "model_path": "/tmp/models/Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "context_size": 2048,
+                "system_prompt": null,
+            },
+        });
+        assert!(serde_json::from_value::<Record>(encoded).is_err());
     }
 
     #[test]
