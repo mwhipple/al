@@ -13,10 +13,10 @@
 //! This module is locally a leaf: it depends on the provider types and serde,
 //! but on nothing else in the crate.
 use anyhow::{Context, Result, bail};
-use oi_kit_providers::conversation::message::{Message, MessageUsage};
+use oi_kit_providers::conversation::{Conversation, message::{Message, MessageUsage}};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -92,6 +92,77 @@ pub enum Record {
     Usage { usage: MessageUsage },
 }
 
+/// The in-memory view reconstructed from a session log.
+///
+/// The log is authoritative; this is a replayed projection of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredSession {
+    /// The session identifier.
+    pub id: String,
+    /// When the session was created, in unix seconds.
+    pub created_at: u64,
+    /// The metadata currently in effect.
+    pub metadata: SessionMetadata,
+    /// The conversation reconstructed from the message records.
+    pub conversation: Conversation,
+    /// The usage reported across the session.
+    pub usage: Vec<MessageUsage>,
+}
+
+impl StoredSession {
+    /// Apply a record other than the creation record.
+    fn apply(&mut self, record: Record) {
+        match record {
+            Record::Metadata { metadata } => self.metadata = metadata,
+            Record::Message { message } => self.conversation.push(message),
+            Record::Usage { usage } => self.usage.push(usage),
+            Record::Created { .. } => unreachable!("creation is only valid as the first record"),
+        }
+    }
+}
+
+/// Replay a session log into memory.
+fn replay(file: &File) -> Result<StoredSession> {
+    let mut reader = BufReader::new(file);
+    let mut session: Option<StoredSession> = None;
+    let mut bytes = Vec::new();
+    let mut line = 0;
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        line += 1;
+        let record: Record = serde_json::from_slice(&bytes)
+            .with_context(|| format!("invalid session record at line {line}"))?;
+        match session.as_mut() {
+            Some(session) => {
+                if let Record::Created { .. } = record {
+                    bail!("session creation must be the first record, found at line {line}");
+                }
+                session.apply(record);
+            }
+            None => {
+                let Record::Created {
+                    id, created_at, metadata, ..
+                } = record
+                else {
+                    bail!("first session record must be creation metadata");
+                };
+                metadata.validate()?;
+                session = Some(StoredSession {
+                    id,
+                    created_at,
+                    metadata,
+                    conversation: Conversation::empty(),
+                    usage: Vec::new(),
+                });
+            }
+        }
+    }
+    session.context("empty session log")
+}
+
 /// An append-only store for a single session log.
 ///
 /// The log is authoritative; any in-memory view is a replayed projection of it.
@@ -100,6 +171,8 @@ pub struct SessionStore {
     file: File,
     /// The path to the session log.
     pub path: PathBuf,
+    /// The in-memory view of the session.
+    session: StoredSession,
 }
 
 impl SessionStore {
@@ -125,18 +198,46 @@ impl SessionStore {
             .with_context(|| format!("create session {}", path.display()))?;
         let created_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .context("session clock precedes the unix epoch")?;
+            .context("session clock precedes the unix epoch")?
+            .as_secs();
         let mut store = Self {
             file,
             path: path.clone(),
+            session: StoredSession {
+                id: id.clone(),
+                created_at,
+                metadata: metadata.clone(),
+                conversation: Conversation::empty(),
+                usage: Vec::new(),
+            },
         };
         store.write_records(&[Record::Created {
             version: FORMAT_VERSION,
             id,
-            created_at: created_at.as_secs(),
+            created_at,
             metadata,
         }])?;
         Ok(store)
+    }
+
+    /// Open an existing session log and replay it into memory.
+    ///
+    /// The log is never created or truncated here, so a bad path is an error.
+    pub fn open(path: &Path) -> Result<Self> {
+        if path.extension().is_none_or(|extension| extension != "jsonl") {
+            bail!("session file must have a .jsonl extension");
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("open session {}", path.display()))?;
+        let session = replay(&file).with_context(|| format!("read session {}", path.display()))?;
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+            session,
+        })
     }
 
     /// Append one JSON line per record and flush.
@@ -292,6 +393,92 @@ mod tests {
                 .to_string_lossy()
         );
         assert_eq!(metadata, sample_metadata());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    fn fixture_directory(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!("al-session-{name}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&directory).expect("fixture directory should be created");
+        directory
+    }
+
+    #[test]
+    fn open_replays_a_fixture_log() {
+        let directory = fixture_directory("replay");
+        let path = directory.join("fixture.jsonl");
+        let first = Message::new(
+            Role::User,
+            1_700_000_000,
+            vec![MessageContentBlock::text("hello")],
+        );
+        let second = Message::new(
+            Role::Assistant,
+            1_700_000_001,
+            vec![MessageContentBlock::text("hi there")],
+        );
+        let log = [
+            Record::Created {
+                version: FORMAT_VERSION,
+                id: "fixture".to_string(),
+                created_at: 1_700_000_000,
+                metadata: sample_metadata(),
+            },
+            Record::Message {
+                message: first.clone(),
+            },
+            Record::Metadata {
+                metadata: sample_metadata(),
+            },
+            Record::Message {
+                message: second.clone(),
+            },
+            Record::Usage {
+                usage: MessageUsage {
+                    elapsed_ms: Some(7),
+                    ..MessageUsage::default()
+                },
+            },
+        ]
+        .iter()
+        .map(|record| serde_json::to_string(record).expect("record should serialize"))
+        .collect::<Vec<String>>()
+        .join("\n");
+        fs::write(&path, format!("{log}\n")).expect("fixture log should be written");
+
+        let store = SessionStore::open(&path).expect("fixture log should open");
+        assert_eq!(store.session.id, "fixture");
+        assert_eq!(store.session.metadata, sample_metadata());
+        assert_eq!(store.session.conversation.messages().len(), 2);
+        assert_eq!(store.session.conversation.messages()[0], first);
+        assert_eq!(store.session.conversation.messages()[1], second);
+        assert_eq!(store.session.usage.len(), 1);
+        assert_eq!(store.session.usage[0].elapsed_ms, Some(7));
+
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn open_rejects_paths_that_are_not_jsonl() {
+        let directory = fixture_directory("extension");
+        let path = directory.join("fixture.txt");
+        fs::write(&path, "").expect("fixture file should be written");
+        assert!(SessionStore::open(&path).is_err());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn open_rejects_a_repeated_creation_record() {
+        let directory = fixture_directory("repeat");
+        let path = directory.join("fixture.jsonl");
+        let created = serde_json::to_string(&Record::Created {
+            version: FORMAT_VERSION,
+            id: "fixture".to_string(),
+            created_at: 1_700_000_000,
+            metadata: sample_metadata(),
+        })
+        .expect("created record should serialize");
+        fs::write(&path, format!("{created}\n{created}\n")).expect("fixture log should be written");
+        assert!(SessionStore::open(&path).is_err());
         fs::remove_dir_all(&directory).ok();
     }
 }
