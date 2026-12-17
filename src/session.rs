@@ -24,8 +24,9 @@
 //! significant and should be kept in decent shape.
 //!
 //! This module depends on [crate::session_store] to describe a session.
-use crate::session_store::SessionMetadata;
-use log::{debug, trace};
+use crate::session_store::{Record, SessionMetadata, SessionStore};
+use anyhow::{Context, Result};
+use log::{debug, error, trace};
 use oi_kit_agent::machine::MachineSession;
 use oi_kit_providers::{
     base::Provider,
@@ -39,7 +40,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use uuid::Uuid;
 
 /// Capture some of the more mutable data and align with some traits.
 // Clone helps provides sane Mutex behavior.
@@ -51,14 +51,33 @@ pub struct Session {
     pub cwd: PathBuf,
     /// Record the identifier for the execution (to support [MachineSession]).
     pub id: String,
+    /// Append records to the session log.
+    ///
+    /// This is shared rather than owned so that the clones taken to snapshot
+    /// a session still refer to the same log, while [Session::append_message]
+    /// can still reach it through `&mut self`.
+    store: Arc<Mutex<SessionStore>>,
 }
 impl Session {
     /// Apply the provided `message` to the session.
+    ///
+    /// The message is also appended to the session log. A failure to persist
+    /// is reported rather than propagated, since the conversation remains
+    /// usable regardless of whether the log could be written.
     pub fn append_message(&mut self, message: Message) {
         debug!("Appending to session {:?}", message);
-        self.conversation.push(message.with_generated_id_if_missing());
+        let message = message.with_generated_id_if_missing();
+        self.conversation.push(message.clone());
         debug!("Conversation length {}", self.conversation.len());
         trace!("Conversation:\n {:?}", &self.conversation);
+        match self.store.lock() {
+            Ok(mut store) => {
+                if let Err(e) = store.write_records(&[Record::Message { message }]) {
+                    error!("Failed to append to the session log: {e}");
+                }
+            }
+            Err(e) => error!("The session log is poisoned: {e}"),
+        }
     }
 }
 
@@ -81,8 +100,6 @@ pub struct ExecutionEnvironment {
     model_config: ModelConfig,
     /// Provide access to the provider used for this execution.
     provider: Arc<dyn Provider>,
-    /// Record what was known about the session at the point it was created.
-    metadata: SessionMetadata,
     /// Record ongoing session information.
     session: Arc<Mutex<Session>>,
 }
@@ -90,23 +107,33 @@ pub struct ExecutionEnvironment {
 impl ExecutionEnvironment {
     /// Initialize a session for the current environment,
     /// using the provided `provider` and `model_config` for inference.
+    ///
+    /// The session log is created here and the session identifier is taken
+    /// from it, so that the identifier and the log cannot drift apart.
     pub fn start_session<P: Provider + 'static>(
         provider: P,
         model_config: ModelConfig,
         cwd: PathBuf,
+        directory: PathBuf,
         metadata: SessionMetadata,
-    ) -> Self {
-        let id = Uuid::new_v4().to_string();
-        ExecutionEnvironment {
+    ) -> Result<Self> {
+        let store = SessionStore::create(&directory, metadata)?;
+        let id = store
+            .path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::to_string)
+            .context("the session log should be named for the session identifier")?;
+        Ok(ExecutionEnvironment {
             model_config,
             provider: Arc::new(provider),
-            metadata,
             session: Arc::new(Mutex::new(Session {
                 conversation: Conversation::empty(),
                 cwd,
                 id,
+                store: Arc::new(Mutex::new(store)),
             })),
-        }
+        })
     }
 
     /// Provide the configured model config.
