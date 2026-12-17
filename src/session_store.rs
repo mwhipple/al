@@ -241,7 +241,7 @@ impl SessionStore {
     }
 
     /// Append one JSON line per record and flush.
-    fn write_records(&mut self, records: &[Record]) -> Result<()> {
+    pub fn write_records(&mut self, records: &[Record]) -> Result<()> {
         if records.is_empty() {
             return Ok(());
         }

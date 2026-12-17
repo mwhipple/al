@@ -88,6 +88,7 @@ async fn main() -> Result<()> {
     let cfg = cfg::Config::from_path(cfg_path)?;
     let model_info = cfg.model_info();
     let model_path = cfg.model_path().expect("model.path is required");
+    let directory = cfg.session_directory().expect("session.directory is required");
     let cwd = env::current_dir()?;
 
     let cancel = CancellationToken::new();
@@ -117,7 +118,7 @@ async fn main() -> Result<()> {
 
     let runtime = runtime::Runtime::create(
         cancel.clone(),
-        session::ExecutionEnvironment::start_session(provider, model_config, cwd, metadata),
+        session::ExecutionEnvironment::start_session(provider, model_config, cwd, directory, metadata)?,
         cli::Rendererer,
         cfg.system_prompt().unwrap_or("You are a helpful assistant".to_string()),
     );
