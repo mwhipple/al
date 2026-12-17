@@ -23,7 +23,8 @@
 //! but the immediate takeaway is that session is logically
 //! significant and should be kept in decent shape.
 //!
-//! This module is locally a leaf.
+//! This module depends on [crate::session_store] to describe a session.
+use crate::session_store::SessionMetadata;
 use log::{debug, trace};
 use oi_kit_agent::machine::MachineSession;
 use oi_kit_providers::{
@@ -80,6 +81,8 @@ pub struct ExecutionEnvironment {
     model_config: ModelConfig,
     /// Provide access to the provider used for this execution.
     provider: Arc<dyn Provider>,
+    /// Record what was known about the session at the point it was created.
+    metadata: SessionMetadata,
     /// Record ongoing session information.
     session: Arc<Mutex<Session>>,
 }
@@ -87,11 +90,17 @@ pub struct ExecutionEnvironment {
 impl ExecutionEnvironment {
     /// Initialize a session for the current environment,
     /// using the provided `provider` and `model_config` for inference.
-    pub fn start_session<P: Provider + 'static>(provider: P, model_config: ModelConfig, cwd: PathBuf) -> Self {
+    pub fn start_session<P: Provider + 'static>(
+        provider: P,
+        model_config: ModelConfig,
+        cwd: PathBuf,
+        metadata: SessionMetadata,
+    ) -> Self {
         let id = Uuid::new_v4().to_string();
         ExecutionEnvironment {
             model_config,
             provider: Arc::new(provider),
+            metadata,
             session: Arc::new(Mutex::new(Session {
                 conversation: Conversation::empty(),
                 cwd,

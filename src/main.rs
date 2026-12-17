@@ -52,7 +52,7 @@
 //! [tokio]: https://tokio.rs/
 use anyhow::{Context, Result};
 
-use oi_kit_providers::model::ModelConfig;
+use oi_kit_providers::{base::Provider, model::ModelConfig};
 use std::env;
 use tokio_util::sync::CancellationToken;
 
@@ -88,22 +88,36 @@ async fn main() -> Result<()> {
     let cfg = cfg::Config::from_path(cfg_path)?;
     let model_info = cfg.model_info();
     let model_path = cfg.model_path().expect("model.path is required");
+    let cwd = env::current_dir()?;
 
     let cancel = CancellationToken::new();
 
     let model_config = ModelConfig::new(model_info.to_string());
     let generator = llama_cpp_generator::LlamaCppGenerator::initialize(
-        model_path,
+        model_path.clone(),
         cfg.context_size(),
         true,
         chatml::ChatMLMessagifier,
     )?;
     let stringifier = llama_template::LlamaCppStringifier::init(generator.model.clone())?;
     let provider = delegating_provider::DelegatingProvider::create("Test", generator, stringifier);
+    let provider_name = provider.get_name().to_string();
+
+    let metadata = session_store::SessionMetadata {
+        cwd: cwd.clone(),
+        provider: provider_name,
+        model: model_config.model_name.clone(),
+        model_owner: model_info.owner,
+        model_repo: model_info.repo,
+        model_file: model_info.file,
+        model_path,
+        context_size: cfg.context_size().map(|size| size.get()),
+        system_prompt: cfg.system_prompt(),
+    };
 
     let runtime = runtime::Runtime::create(
         cancel.clone(),
-        session::ExecutionEnvironment::start_session(provider, model_config, std::env::current_dir()?),
+        session::ExecutionEnvironment::start_session(provider, model_config, cwd, metadata),
         cli::Rendererer,
         cfg.system_prompt().unwrap_or("You are a helpful assistant".to_string()),
     );
