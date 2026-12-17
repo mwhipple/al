@@ -104,17 +104,17 @@ async fn main() -> Result<()> {
     let provider = delegating_provider::DelegatingProvider::create("Test", generator, stringifier);
     let provider_name = provider.get_name().to_string();
 
-    let metadata = session_store::SessionMetadata {
-        cwd: cwd.clone(),
-        provider: provider_name,
-        model: model_config.model_name.clone(),
-        model_owner: model_info.owner,
-        model_repo: model_info.repo,
-        model_file: model_info.file,
+    let metadata = session_store::SessionMetadata::new(
+        cwd.clone(),
+        provider_name,
+        model_config.model_name.clone(),
+        model_info.owner,
+        model_info.repo,
+        model_info.file,
         model_path,
-        context_size: cfg.context_size().map(|size| size.get()),
-        system_prompt: cfg.system_prompt(),
-    };
+        cfg.context_size().map(|size| size.get()),
+        cfg.system_prompt(),
+    )?;
 
     let runtime = runtime::Runtime::create(
         cancel.clone(),
