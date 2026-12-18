@@ -340,6 +340,58 @@ impl SessionStore {
         Ok(())
     }
 }
+
+/// The destination for a session's records.
+///
+/// A session log is only written where a storage directory is configured.
+/// Where none is configured, [NoopStore] stands in so that session logging
+/// is inactive rather than absent, keeping the question of whether logging
+/// is active out of every append.
+pub trait SessionLog {
+    /// The identifier for the session being recorded.
+    ///
+    /// The session takes its identifier from its store, so that the
+    /// identifier and the log cannot drift apart.
+    fn id(&self) -> &str;
+    /// Append `records` to the session.
+    fn write_records(&mut self, records: &[Record]) -> Result<()>;
+}
+
+impl SessionLog for SessionStore {
+    fn id(&self) -> &str {
+        &self.session.id
+    }
+    fn write_records(&mut self, records: &[Record]) -> Result<()> {
+        self.write_records(records)
+    }
+}
+
+/// A store that discards every record.
+///
+/// This stands in for [SessionStore] where no storage directory is
+/// configured, so that a session without logging is still a session.
+pub struct NoopStore {
+    /// The identifier for the session being recorded.
+    id: String,
+}
+
+impl NoopStore {
+    /// Create a store that discards records, named for a fresh identifier.
+    pub fn new() -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+        }
+    }
+}
+
+impl SessionLog for NoopStore {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn write_records(&mut self, _records: &[Record]) -> Result<()> {
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,5 +761,24 @@ mod tests {
         assert_eq!(usage.time_to_first_token_ms, Some(56));
 
         fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn an_inactive_store_discards_records_and_still_names_the_session() {
+        // Where no storage directory is configured the session is still a
+        // session: it still needs an identifier, and appending must not fail.
+        let mut store = NoopStore::new();
+        assert!(
+            !store.id().is_empty(),
+            "the session identifier comes from the store, so it must exist even when logging is inactive"
+        );
+        assert!(
+            store
+                .write_records(&[Record::Metadata {
+                    metadata: sample_metadata(),
+                }])
+                .is_ok(),
+            "an inactive store should accept records rather than failing"
+        );
     }
 }
