@@ -1,4 +1,4 @@
-//! Append-only session storage.
+//! Provide append-only session storage.
 //!
 //! The log is authoritative; memory is a replayed view. Each session is
 //! persisted as a single `<id>.jsonl` file holding one JSON record per line,
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// The version of the record format written by this module.
+/// Record the version of the record format written by this module.
 ///
 /// Readers should reject logs carrying a version they do not understand
 /// rather than attempting to interpret them.
@@ -39,30 +39,30 @@ pub const FORMAT_VERSION: u32 = 1;
 /// cannot be created in the first place rather than being rejected afterwards.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SessionMetadata {
-    /// The working directory the session ran from.
+    /// Record the working directory the session ran from.
     cwd: PathBuf,
-    /// The name of the provider used for inference.
+    /// Record the name of the provider used for inference.
     provider: String,
-    /// The model requested for inference.
+    /// Record the model requested for inference.
     model: String,
-    /// The owner of the repository the model was resolved from.
+    /// Record the owner of the repository the model was resolved from.
     model_owner: String,
-    /// The repository the model was resolved from.
+    /// Record the repository the model was resolved from.
     model_repo: String,
-    /// The model file within that repository.
+    /// Record the model file within that repository.
     model_file: String,
-    /// The local path to the model file.
+    /// Record the local path to the model file.
     model_path: PathBuf,
-    /// The context size allocated for the run.
+    /// Record the context size allocated for the run.
     ///
     /// This is carried here rather than read from `ModelConfig` because that
     /// type marks its own context limit as skipped during serialization.
     context_size: Option<u32>,
-    /// The system prompt applied to the session.
+    /// Record the system prompt applied to the session.
     system_prompt: Option<String>,
 }
 
-/// The on-the-wire shape of [SessionMetadata].
+/// Represent the on-the-wire shape of [SessionMetadata].
 ///
 /// Deserialization is routed through this type and on into
 /// [SessionMetadata::new], so a log carrying metadata that could not describe
@@ -146,42 +146,42 @@ impl<'de> Deserialize<'de> for SessionMetadata {
     }
 }
 
-/// A single line of a session log.
+/// Represent a single line of a session log.
 ///
 /// Metadata changes and message deltas are events, never edits to earlier
 /// lines, so a log can be appended to without ever being rewritten.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {
-    /// The first record of a session, carrying the format version and identity.
+    /// Record the first entry of a session, carrying the format version and identity.
     Created {
         version: u32,
         id: String,
         created_at: u64,
         metadata: SessionMetadata,
     },
-    /// A replacement for the metadata currently in effect.
+    /// Replace the metadata currently in effect.
     Metadata { metadata: SessionMetadata },
-    /// A message added to the conversation.
+    /// Add a message to the conversation.
     Message { message: Message },
-    /// Usage reported for a message.
+    /// Report the usage recorded for a message.
     Usage { usage: MessageUsage },
 }
 
-/// The in-memory view reconstructed from a session log.
+/// Hold the in-memory view reconstructed from a session log.
 ///
 /// The log is authoritative; this is a replayed projection of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredSession {
-    /// The session identifier.
+    /// Record the session identifier.
     pub id: String,
-    /// When the session was created, in unix seconds.
+    /// Record when the session was created, in unix seconds.
     pub created_at: u64,
-    /// The metadata currently in effect.
+    /// Record the metadata currently in effect.
     pub metadata: SessionMetadata,
-    /// The conversation reconstructed from the message records.
+    /// Hold the conversation reconstructed from the message records.
     pub conversation: Conversation,
-    /// The usage reported across the session.
+    /// Record the usage reported across the session.
     pub usage: Vec<MessageUsage>,
 }
 
@@ -238,15 +238,15 @@ fn replay(file: &File) -> Result<StoredSession> {
     session.context("empty session log")
 }
 
-/// An append-only store for a single session log.
+/// Provide append-only log storage for a session.
 ///
 /// The log is authoritative; any in-memory view is a replayed projection of it.
 pub struct SessionStore {
-    /// The open log, held for the lifetime of the store.
+    /// Hold the open log for the lifetime of the store.
     file: File,
-    /// The path to the session log.
+    /// Record the path to the session log.
     pub path: PathBuf,
-    /// The in-memory view of the session.
+    /// Hold the in-memory view of the session.
     session: StoredSession,
 }
 
@@ -334,14 +334,14 @@ impl SessionStore {
     }
 }
 
-/// The destination for a session's records.
+/// Provide the destination for a session's records.
 ///
 /// A session log is only written where a storage directory is configured.
 /// Where none is configured, [NoopStore] stands in so that session logging
 /// is inactive rather than absent, keeping the question of whether logging
 /// is active out of every append.
 pub trait SessionLog {
-    /// The identifier for the session being recorded.
+    /// Record the identifier for the session being recorded.
     ///
     /// The session takes its identifier from its store, so that the
     /// identifier and the log cannot drift apart.
@@ -359,12 +359,12 @@ impl SessionLog for SessionStore {
     }
 }
 
-/// A store that discards every record.
+/// Provide a store that discards every record.
 ///
 /// This stands in for [SessionStore] where no storage directory is
 /// configured, so that a session without logging is still a session.
 pub struct NoopStore {
-    /// The identifier for the session being recorded.
+    /// Record the identifier for the session being recorded.
     id: String,
 }
 
