@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
     let cfg = cfg::Config::from_path(cfg_path)?;
     let model_info = cfg.model_info();
     let model_path = cfg.model_path().expect("model.path is required");
-    let directory = cfg.session_directory().expect("session.directory is required");
+    let directory = cfg.session_directory();
     let cwd = env::current_dir()?;
 
     let cancel = CancellationToken::new();

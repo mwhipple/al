@@ -24,8 +24,8 @@
 //! significant and should be kept in decent shape.
 //!
 //! This module depends on [crate::session_store] to describe a session.
-use crate::session_store::{Record, SessionMetadata, SessionStore};
-use anyhow::{Context, Result};
+use crate::session_store::{NoopStore, Record, SessionLog, SessionMetadata, SessionStore};
+use anyhow::Result;
 use log::{debug, error, trace};
 use oi_kit_agent::machine::MachineSession;
 use oi_kit_providers::{
@@ -56,7 +56,10 @@ pub struct Session {
     /// This is shared rather than owned so that the clones taken to snapshot
     /// a session still refer to the same log, while [Session::append_message]
     /// can still reach it through `&mut self`.
-    store: Arc<Mutex<SessionStore>>,
+    ///
+    /// This is a [SessionLog] rather than a [SessionStore] so that a session
+    /// with no configured storage directory can hold a [NoopStore] instead.
+    store: Arc<Mutex<Box<dyn SessionLog + Send>>>,
 }
 impl Session {
     /// Apply the provided `message` to the session.
@@ -110,20 +113,21 @@ impl ExecutionEnvironment {
     ///
     /// The session log is created here and the session identifier is taken
     /// from it, so that the identifier and the log cannot drift apart.
+    ///
+    /// Where `directory` is `None` no log is written and a [NoopStore] is
+    /// used instead, so the identifier still comes from the store.
     pub fn start_session<P: Provider + 'static>(
         provider: P,
         model_config: ModelConfig,
         cwd: PathBuf,
-        directory: PathBuf,
+        directory: Option<PathBuf>,
         metadata: SessionMetadata,
     ) -> Result<Self> {
-        let store = SessionStore::create(&directory, metadata)?;
-        let id = store
-            .path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .map(str::to_string)
-            .context("the session log should be named for the session identifier")?;
+        let store: Box<dyn SessionLog + Send> = match directory {
+            Some(directory) => Box::new(SessionStore::create(&directory, metadata)?),
+            None => Box::new(NoopStore::new()),
+        };
+        let id = store.id().to_string();
         Ok(ExecutionEnvironment {
             model_config,
             provider: Arc::new(provider),
