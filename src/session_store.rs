@@ -95,7 +95,13 @@ impl SessionMetadata {
         context_size: Option<u32>,
         system_prompt: Option<String>,
     ) -> Result<Self> {
-        let metadata = Self {
+        if !cwd.is_absolute() {
+            bail!("session working directory must be absolute");
+        }
+        if provider.trim().is_empty() || model.trim().is_empty() {
+            bail!("session provider and model must not be empty");
+        }
+        Ok(Self {
             cwd,
             provider,
             model,
@@ -105,20 +111,7 @@ impl SessionMetadata {
             model_path,
             context_size,
             system_prompt,
-        };
-        metadata.check()?;
-        Ok(metadata)
-    }
-
-    /// The invariants every [SessionMetadata] must satisfy.
-    fn check(&self) -> Result<()> {
-        if !self.cwd.is_absolute() {
-            bail!("session working directory must be absolute");
-        }
-        if self.provider.trim().is_empty() || self.model.trim().is_empty() {
-            bail!("session provider and model must not be empty");
-        }
-        Ok(())
+        })
     }
 }
 
