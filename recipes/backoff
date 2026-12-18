@@ -1,0 +1,4 @@
+In any case where you are attempting to interact with a service which seems to be
+unavailable or throwing errors that appear to be transient, use a backoff strategy:
+- this should make use of a tool to produce a deferred response
+- the delay can extend to but should not surpass 5 minutes

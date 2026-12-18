@@ -61,4 +61,9 @@ impl Config {
     pub fn system_prompt(&self) -> Option<String> {
         self.config.get("harness", "system_prompt")
     }
+
+    /// Return the directory session logs are stored in.
+    pub fn session_directory(&self) -> Option<PathBuf> {
+        self.config.get("session", "directory").map(PathBuf::from)
+    }
 }
