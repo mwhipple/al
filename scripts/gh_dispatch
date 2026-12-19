@@ -325,10 +325,11 @@ select_highest_urgency() {
 # lookup rather than a decision.
 role_for_status() {
   case "$1" in
-    "In progress") printf 'implementor\n' ;;
-    Ready)         printf 'planner\n' ;;
-    Backlog)       printf 'groomer\n' ;;
-    *)             return 1 ;;
+    "Changes requested")  printf 'fixer\n' ;;
+    "In progress")        printf 'implementor\n' ;;
+    Ready)                printf 'planner\n' ;;
+    Backlog)              printf 'groomer\n' ;;
+    *)                    return 1 ;;
   esac
 }
 
@@ -342,7 +343,7 @@ dispatch_role() {
   set="$(cat)"
   [ -n "$set" ] || return 0
 
-  for status in "In progress" "Ready" "Backlog"; do
+  for status in "Changes requested" "In progress" "Ready" "Backlog"; do
     role="$(role_for_status "$status")" || continue
     row="$(printf '%s\n' "$set" | awk -F'\t' -v s="$status" '$3 == s {print; exit}')"
     if [ -n "$row" ]; then
