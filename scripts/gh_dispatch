@@ -309,6 +309,40 @@ select_highest_urgency() {
   ' | sort -n
 }
 
+
+# Map a board status to the role that should process it. The recipe names the
+# conditions in order and only the first satisfied one applies, so this is a
+# lookup rather than a decision.
+role_for_status() {
+  case "$1" in
+    "In progress") printf 'implementor\n' ;;
+    Ready)         printf 'planner\n' ;;
+    Backlog)       printf 'groomer\n' ;;
+    *)             return 1 ;;
+  esac
+}
+
+# Emit the dispatch row — number, url, status, urgency, role — for the first
+# satisfied condition evaluated against the urgency-filtered set. The set is
+# already ordered by issue number, so the first match is the deterministic
+# choice. The role is a bare identifier that callers expand as gh_rabbit/${role};
+# it is never resolved to a path here.
+dispatch_role() {
+  local set status role row
+  set="$(cat)"
+  [ -n "$set" ] || return 0
+
+  for status in "In progress" "Ready" "Backlog"; do
+    role="$(role_for_status "$status")" || continue
+    row="$(printf '%s\n' "$set" | awk -F'\t' -v s="$status" '$3 == s {print; exit}')"
+    if [ -n "$row" ]; then
+      printf '%s\t%s\n' "$row" "$role"
+      return 0
+    fi
+  done
+  return 0
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --project)
