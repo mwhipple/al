@@ -1,0 +1,20 @@
+All commits should follow conventional commits standards and include a Co-Authored-By trailer with the value "Al <matt+al@mattwhipple.com>"
+
+- Retrieve a ticket with In progress status using the `gh` CLI
+  - The ticket should include a plan, if it does not change the ticekt status to Ready and stop all further work.
+  - If any comments have been added to the ticket, address them
+- Select a source branch:
+  - If the work overlaps with other issues that are In review or have Changes requested, use the branch with that work
+  - Otherwise use main
+- Update the source branch (from origin)
+- Create or switch to a branch with the issue number based the source branch (bringing over any changes)
+- If the branch already existed, make sure that it is rebased with the HEAD of the target branch
+  (merging as necessary)
+- If any tracked files have uncommitted changes, commit them
+- Implement the plan documented in the ticket step by step, only focusing on one task at a time. For each incomplete step:
+   - Implement the task
+   - Upon completion of the work, commit the changes with a "Closes" trailer with a value of `#<issue>` (to link in GitHub)
+   - Push the branch
+   - Open a PR if one is not already opened
+   - Check the box for the relevant item in the plan within the ticket.
+- If the plan is completed and the criteria for the issue is considered satisfied, change the ticket status to In review
