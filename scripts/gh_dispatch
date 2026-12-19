@@ -1,0 +1,427 @@
+#!/usr/bin/env bash
+#
+# gh_dispatch - select the next issue to work on and the role that should do it.
+#
+# This replaces the model-driven recipes/gh_manager. The selection rules are
+# deterministic, so they do not need a model to apply them; the result is a
+# single tool call whose output can be handed to an agent.
+
+set -euo pipefail
+
+PROG="${0##*/}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+GRAPH="$HERE/gh_issue_graph"
+
+REPO=""
+PROJECT=""
+PROJECT_ID=""
+PROJECT_TITLE=""
+PAGE_SIZE=100
+
+# The board's Status single-select field and its Backlog option. The script
+# already assumes a Status field by name in items_query, so the ids for that
+# field are the same assumption expressed where a mutation needs them.
+STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
+STATUS_BACKLOG_OPTION_ID="f75ad846"
+
+# Distinct exit codes so a caller can branch without parsing the output.
+EXIT_NOTHING=0
+EXIT_TRANSITIONED=10
+EXIT_DISPATCHED=20
+
+usage() {
+  cat <<'USAGE'
+Usage: gh_dispatch --project OWNER/NUMBER [options]
+
+Select the issue that should be worked on next and print the role that should
+process it. This is the deterministic replacement for recipes/gh_manager.
+
+The role is a logical identifier (planner, groomer, implementor), never a
+file path. Callers expand it as gh_rabbit/${role}.
+
+Options:
+  --project REF       project to dispatch from, as OWNER/NUMBER or a bare
+                      NUMBER resolved against the repository owner. There is
+                      no implicit default: guessing a board is worse than
+                      requiring the flag.
+  --repo OWNER/REPO   repository (default: the origin remote)
+  -h, --help          show this message
+
+Exit codes:
+  0   nothing to do
+  10  an issue was moved from Blocked back to Backlog
+  20  an issue and role were dispatched
+
+Requires: gh (authenticated) and jq.
+USAGE
+}
+
+die() {
+  echo "$PROG: $*" >&2
+  exit 1
+}
+
+# Print OWNER/REPO for the origin remote, or fail. Handles both the scp-like
+# SSH form (git@github.com:owner/repo.git) and the URL form.
+origin_repo() {
+  local url path
+  url="$(git config --get remote.origin.url 2>/dev/null)" || true
+  [ -n "$url" ] || die "could not read remote.origin.url; pass --repo OWNER/REPO"
+
+  case "$url" in
+    *://*) path="${url#*://}"; path="${path#*/}" ;;
+    *:*/*) path="${url#*:}" ;;
+    *) die "unrecognised remote URL: $url" ;;
+  esac
+
+  path="${path%.git}"
+  case "$path" in
+    */*) ;;
+    *) die "remote URL does not name OWNER/REPO: $url" ;;
+  esac
+  printf '%s' "$path"
+}
+
+# Run one GraphQL operation. `gh` exits non-zero on a GraphQL error and prints
+# the message itself; the errors check below catches partial errors that still
+# exit zero.
+graphql() {
+  local q="$1"
+  shift
+  local out err
+  out="$(gh api graphql -f query="$q" "$@")" || die "gh api graphql failed"
+  err="$(printf '%s' "$out" | jq -r 'if .errors then (.errors | map(.message) | join("; ")) else "" end')"
+  [ -z "$err" ] || die "graphql error: $err"
+  printf '%s' "$out"
+}
+
+# Emit the numbers of issues that should leave Blocked because the issue
+# blocking them has been closed.
+#
+# The dependency data comes from gh_issue_graph, which already emits
+# blockedBy/blocking triples with the state of each endpoint, so no new
+# dependency querying is needed here. A row is a candidate when the
+# relationship is blockedBy, the blocker (the `to` endpoint) is CLOSED, and
+# the blocked issue (the `from` endpoint) is currently in Blocked status on
+# the board.
+unblock_candidates() {
+  local graph_file="$1"
+  local blocked_file
+  blocked_file="$(mktemp "${TMPDIR:-/tmp}/gh_dispatch_blocked.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -f '$blocked_file'" RETURN
+
+  project_items | awk -F'\t' '$3 == "Blocked" {print $1}' | sort -u > "$blocked_file"
+  [ -s "$blocked_file" ] || return 0
+
+  # `blockedBy` reads from the blocked issue, so `from` is the candidate and
+  # `to` is the blocker whose state decides whether the block still applies.
+  awk -F'\t' '$3 == "blockedBy" && $5 == "CLOSED" {
+        n = $1
+        sub(/.*\/issues\//, "", n)
+        print n
+      }' "$graph_file" | sort -u | grep -Fxf "$blocked_file" || true
+}
+
+# Resolve a project reference to its node id. OWNER/NUMBER names the owner
+# explicitly; a bare NUMBER is resolved against the repository owner. A project
+# is owned by either a user or an organization, so both are tried: the API
+# returns null for the one that does not match rather than an error.
+resolve_project() {
+  local ref="$1" owner number out id
+  case "$ref" in
+    */*) owner="${ref%%/*}"; number="${ref##*/}" ;;
+    *)   owner="${REPO%%/*}"; number="$ref" ;;
+  esac
+  case "$owner" in
+    ''|*/*) die "--project owner must be a single login: $ref" ;;
+  esac
+  case "$number" in
+    ''|*[!0-9]*) die "--project number must be an integer: $ref" ;;
+  esac
+
+  id=""
+  for kind in user organization; do
+    out="$(gh api graphql -f query="$(owner_project_query "$kind")" \
+      -f owner="$owner" -F number="$number" 2>/dev/null)" || continue
+    id="$(printf '%s' "$out" | jq -r "(.data.$kind.projectV2 // {}).id // empty")"
+    [ -n "$id" ] && break
+  done
+
+  [ -n "$id" ] || die "no project numbered $number owned by $owner"
+
+  PROJECT_TITLE="$(printf '%s' "$out" | jq -r "(.data.$kind.projectV2 // {}).title // \"\"")"
+  PROJECT_ID="$id"
+}
+
+# A project is owned by either a user or an organization, and the owner type is
+# not known in advance. Querying the type that does not match is a GraphQL error
+# rather than a null result, so the two cannot be combined into one operation.
+owner_project_query() {
+  cat <<GRAPHQL
+query(\$owner: String!, \$number: Int!) {
+  $1(login: \$owner) { projectV2(number: \$number) { id title } }
+}
+GRAPHQL
+}
+
+# Emit one TSV row per project item: number, url, status, urgency. Status and
+# Urgency are single-select fields, so an item with no value in one yields an
+# empty column rather than a missing row.
+items_query() {
+  cat <<'GRAPHQL'
+query($id: ID!, $pageSize: Int!, $after: String) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      items(first: $pageSize, after: $after) {
+        nodes {
+          content {
+            ... on Issue { number url state }
+          }
+          status: fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          urgency: fieldValueByName(name: "Urgency") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+GRAPHQL
+}
+
+project_items() {
+  local cursor="" resp query
+  query="$(items_query)"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE" \
+        -f after="$cursor")"
+    fi
+
+    printf '%s\n' "$resp" | jq -r '
+      .data.node.items.nodes[]
+      | select(.content != null)
+      | [ .content.number, .content.url,
+          (.status.name // ""), (.urgency.name // "") ]
+      | @tsv'
+
+    if [ "$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done
+}
+
+# Emit `number<TAB>itemId` for every issue item. Only the mutating path needs
+# the item id, so this is kept separate from project_items' documented columns.
+item_ids_query() {
+  cat <<'GRAPHQL'
+query($id: ID!, $pageSize: Int!, $after: String) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      items(first: $pageSize, after: $after) {
+        nodes { id content { ... on Issue { number } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+GRAPHQL
+}
+
+project_item_ids() {
+  local cursor="" resp query
+  query="$(item_ids_query)"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE"         -f after="$cursor")"
+    fi
+
+    printf '%s\n' "$resp" | jq -r '
+      .data.node.items.nodes[]
+      | select(.content != null)
+      | [ .content.number, .id ] | @tsv'
+
+    if [ "$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done
+}
+
+# Move one candidate from Blocked back to Backlog so that it is re-groomed.
+# This is the only step in the script that mutates the board.
+apply_unblock() {
+  local number="$1" item_id
+
+  item_id="$(project_item_ids | awk -F'\t' -v n="$number" '$1 == n {print $2}')"
+  [ -n "$item_id" ] || die "no project item for issue #$number"
+
+  graphql "$(cat <<'GRAPHQL'
+mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $projectId
+    itemId: $itemId
+    fieldId: $fieldId
+    value: { singleSelectOptionId: $optionId }
+  }) { projectV2Item { id } }
+}
+GRAPHQL
+)" -F projectId="$PROJECT_ID" -F itemId="$item_id" \
+    -F fieldId="$STATUS_FIELD_ID" -F optionId="$STATUS_BACKLOG_OPTION_ID" \
+    > /dev/null
+
+  printf '%s\t%s\n' "$number" "Blocked->Backlog"
+}
+
+# Rank an Urgency value for ordering. Yesterday is most urgent and unset sorts
+# last, so an issue with no priority is only selected when nothing else is.
+urgency_rank() {
+  case "$1" in
+    Yesterday) printf '1' ;;
+    Today)     printf '2' ;;
+    Tomorrow)  printf '3' ;;
+    Soon)      printf '4' ;;
+    *)         printf '5' ;;
+  esac
+}
+
+# Keep only the non-Blocked items sitting at the highest Urgency present on the
+# board. Ties are broken by issue number so the selection is deterministic.
+select_highest_urgency() {
+  project_items | awk -F'\t' '
+    function rank(u) {
+      if (u == "Yesterday") return 1
+      if (u == "Today")     return 2
+      if (u == "Tomorrow")  return 3
+      if (u == "Soon")      return 4
+      return 5
+    }
+    $3 != "Blocked" {
+      r = rank($4)
+      if (best == "" || r < best) best = r
+      line[NR] = $0
+      rk[NR] = r
+    }
+    END {
+      for (i = 1; i <= NR; i++) if (rk[i] == best) print line[i]
+    }
+  ' | sort -n
+}
+
+
+# Map a board status to the role that should process it. The recipe names the
+# conditions in order and only the first satisfied one applies, so this is a
+# lookup rather than a decision.
+role_for_status() {
+  case "$1" in
+    "Changes requested")  printf 'fixer\n' ;;
+    "In progress")        printf 'implementor\n' ;;
+    Ready)                printf 'planner\n' ;;
+    Backlog)              printf 'groomer\n' ;;
+    *)                    return 1 ;;
+  esac
+}
+
+# Emit the dispatch row — number, url, status, urgency, role — for the first
+# satisfied condition evaluated against the urgency-filtered set. The set is
+# already ordered by issue number, so the first match is the deterministic
+# choice. The role is a bare identifier that callers expand as gh_rabbit/${role};
+# it is never resolved to a path here.
+dispatch_role() {
+  local set status role row
+  set="$(cat)"
+  [ -n "$set" ] || return 0
+
+  for status in "Changes requested" "In progress" "Ready" "Backlog"; do
+    role="$(role_for_status "$status")" || continue
+    row="$(printf '%s\n' "$set" | awk -F'\t' -v s="$status" '$3 == s {print; exit}')"
+    if [ -n "$row" ]; then
+      printf '%s\t%s\n' "$row" "$role"
+      return 0
+    fi
+  done
+  return 0
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project)
+      [ $# -ge 2 ] || die "--project requires a value"
+      PROJECT="$2"
+      shift 2
+      ;;
+    --repo)
+      [ $# -ge 2 ] || die "--repo requires a value"
+      REPO="$2"
+      shift 2
+      ;;
+    --page-size)
+      [ $# -ge 2 ] || die "--page-size requires a value"
+      PAGE_SIZE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1"
+      ;;
+  esac
+done
+
+[ -n "$PROJECT" ] || die "--project is required"
+
+if [ -z "$REPO" ]; then
+  REPO="$(origin_repo)"
+fi
+
+case "$REPO" in
+  */*) ;;
+  *) die "--repo must be OWNER/REPO: $REPO" ;;
+esac
+
+main() {
+  resolve_project "$PROJECT"
+
+  [ -x "$GRAPH" ] || die "gh_issue_graph not found or not executable: $GRAPH"
+
+  local graph_file candidates number row
+  graph_file="$(mktemp "${TMPDIR:-/tmp}/gh_dispatch_graph.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -f '$graph_file'" EXIT
+
+  "$GRAPH" --repo "$REPO" > "$graph_file"
+
+  # Condition 1 is evaluated first and short-circuits: once a status has been
+  # changed the run stops, exactly as the recipe specifies.
+  candidates="$(unblock_candidates "$graph_file")"
+  if [ -n "$candidates" ]; then
+    while IFS= read -r number; do
+      [ -n "$number" ] || continue
+      apply_unblock "$number"
+    done <<< "$candidates"
+    exit "$EXIT_TRANSITIONED"
+  fi
+
+  row="$(select_highest_urgency | dispatch_role)"
+  if [ -n "$row" ]; then
+    printf '%s\n' "$row"
+    exit "$EXIT_DISPATCHED"
+  fi
+
+  exit "$EXIT_NOTHING"
+}
+
+main "$@"

@@ -1,0 +1,25 @@
+- Work on the provided ticket
+- There should be a PR linked to the ticket, if there is not change the status to Blocked
+- Change to the branch associated with the PR
+- Select the first encountered unresolved comment from the PR (either inline or PR-level)
+  - A comment should be considered resolved only if it is the last comment in a thread and has
+    a thumbs-up/+1 reaction.
+  - Assess whether the comment is requesting a containable improvement
+    - To be an improvement, there should be evident or explained rationale
+      - Do NOT blindly accept that any such comments would be an improvement
+      - If there is no such rationale, then request one
+      - If there are perceived drawbacks, then identify those
+      - If the requested change does not satisfy these criteria,
+        respond appropriately, change the ticket status to In review, and stop further work
+    - To be containable, implementing the changes should fit within the original
+      implementation plan and not introduce changes across other components.
+      - If the requested change does not satisfy these criteria, respond appropriately
+        and suggest that a new issue is opened instead (with a proposed body),
+        change the status of this ticket to In review and stop further work.
+  - If the requested change would require some form of experimentation, then create a new issue
+    for the corresponding spike, add a comment with a link to that spike, add that ticket as
+    a dependency for the active ticket, change the status of this ticket to In review, and stop further work.
+  - If the change requested is a containable improvement, implement the requested change
+    - Update the PR with the changes
+    - After verifying that the PR has the changes, respond to the comment
+    - Change the status of the ticket to In review
