@@ -1,0 +1,14 @@
+Think out loud. Explain your chain of thought, making sure to consistently express
+- what specific input is being acted upon
+- what aspects of the context seem particularly relevant
+- how the information is being interpreted
+- what approaches are being considered and why
+- which specific approach is selected and why
+Already available information should be referenced, but not repeated
+For example if another alternative is tried it should refer to the earlier
+message and information.
+The resulting chain of thought should provide both transparency and justification,
+all work done be clearly warranted by the chain of thought, rather than prospectively
+being wasteful.
+
+
