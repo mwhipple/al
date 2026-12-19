@@ -24,6 +24,11 @@ PAGE_SIZE=100
 STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
 STATUS_BACKLOG_OPTION_ID="f75ad846"
 
+# Distinct exit codes so a caller can branch without parsing the output.
+EXIT_NOTHING=0
+EXIT_TRANSITIONED=10
+EXIT_DISPATCHED=20
+
 usage() {
   cat <<'USAGE'
 Usage: gh_dispatch --project OWNER/NUMBER [options]
@@ -41,6 +46,11 @@ Options:
                       requiring the flag.
   --repo OWNER/REPO   repository (default: the origin remote)
   -h, --help          show this message
+
+Exit codes:
+  0   nothing to do
+  10  an issue was moved from Blocked back to Backlog
+  20  an issue and role were dispatched
 
 Requires: gh (authenticated) and jq.
 USAGE
@@ -382,7 +392,35 @@ case "$REPO" in
 esac
 
 main() {
-  die "not implemented"
+  resolve_project "$PROJECT"
+
+  [ -x "$GRAPH" ] || die "gh_issue_graph not found or not executable: $GRAPH"
+
+  local graph_file candidates number row
+  graph_file="$(mktemp "${TMPDIR:-/tmp}/gh_dispatch_graph.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -f '$graph_file'" EXIT
+
+  "$GRAPH" --repo "$REPO" > "$graph_file"
+
+  # Condition 1 is evaluated first and short-circuits: once a status has been
+  # changed the run stops, exactly as the recipe specifies.
+  candidates="$(unblock_candidates "$graph_file")"
+  if [ -n "$candidates" ]; then
+    while IFS= read -r number; do
+      [ -n "$number" ] || continue
+      apply_unblock "$number"
+    done <<< "$candidates"
+    exit "$EXIT_TRANSITIONED"
+  fi
+
+  row="$(select_highest_urgency | dispatch_role)"
+  if [ -n "$row" ]; then
+    printf '%s\n' "$row"
+    exit "$EXIT_DISPATCHED"
+  fi
+
+  exit "$EXIT_NOTHING"
 }
 
 main "$@"
