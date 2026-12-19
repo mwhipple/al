@@ -130,24 +130,27 @@ resolve_project() {
     ''|*[!0-9]*) die "--project number must be an integer: $ref" ;;
   esac
 
-  out="$(gh api graphql -f query="$(project_query)" \
-    -f owner="$owner" -F number="$number")" \
-    || die "could not query project $ref"
+  id=""
+  for kind in user organization; do
+    out="$(gh api graphql -f query="$(owner_project_query "$kind")" \
+      -f owner="$owner" -F number="$number" 2>/dev/null)" || continue
+    id="$(printf '%s' "$out" | jq -r "(.data.$kind.projectV2 // {}).id // empty")"
+    [ -n "$id" ] && break
+  done
 
-  id="$(printf '%s' "$out" | jq -r \
-    '(.data.user.projectV2 // .data.organization.projectV2) | .id // empty')"
   [ -n "$id" ] || die "no project numbered $number owned by $owner"
 
-  PROJECT_TITLE="$(printf '%s' "$out" | jq -r \
-    '(.data.user.projectV2 // .data.organization.projectV2) | .title // ""')"
+  PROJECT_TITLE="$(printf '%s' "$out" | jq -r "(.data.$kind.projectV2 // {}).title // \"\"")"
   PROJECT_ID="$id"
 }
 
-project_query() {
-  cat <<'GRAPHQL'
-query($owner: String!, $number: Int!) {
-  user(login: $owner) { projectV2(number: $number) { id title } }
-  organization(login: $owner) { projectV2(number: $number) { id title } }
+# A project is owned by either a user or an organization, and the owner type is
+# not known in advance. Querying the type that does not match is a GraphQL error
+# rather than a null result, so the two cannot be combined into one operation.
+owner_project_query() {
+  cat <<GRAPHQL
+query(\$owner: String!, \$number: Int!) {
+  $1(login: \$owner) { projectV2(number: \$number) { id title } }
 }
 GRAPHQL
 }
@@ -269,6 +272,41 @@ GRAPHQL
     > /dev/null
 
   printf '%s\t%s\n' "$number" "Blocked->Backlog"
+}
+
+# Rank an Urgency value for ordering. Yesterday is most urgent and unset sorts
+# last, so an issue with no priority is only selected when nothing else is.
+urgency_rank() {
+  case "$1" in
+    Yesterday) printf '1' ;;
+    Today)     printf '2' ;;
+    Tomorrow)  printf '3' ;;
+    Soon)      printf '4' ;;
+    *)         printf '5' ;;
+  esac
+}
+
+# Keep only the non-Blocked items sitting at the highest Urgency present on the
+# board. Ties are broken by issue number so the selection is deterministic.
+select_highest_urgency() {
+  project_items | awk -F'\t' '
+    function rank(u) {
+      if (u == "Yesterday") return 1
+      if (u == "Today")     return 2
+      if (u == "Tomorrow")  return 3
+      if (u == "Soon")      return 4
+      return 5
+    }
+    $3 != "Blocked" {
+      r = rank($4)
+      if (best == "" || r < best) best = r
+      line[NR] = $0
+      rk[NR] = r
+    }
+    END {
+      for (i = 1; i <= NR; i++) if (rk[i] == best) print line[i]
+    }
+  ' | sort -n
 }
 
 while [ $# -gt 0 ]; do
