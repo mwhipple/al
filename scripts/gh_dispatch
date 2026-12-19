@@ -18,6 +18,12 @@ PROJECT_ID=""
 PROJECT_TITLE=""
 PAGE_SIZE=100
 
+# The board's Status single-select field and its Backlog option. The script
+# already assumes a Status field by name in items_query, so the ids for that
+# field are the same assumption expressed where a mutation needs them.
+STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
+STATUS_BACKLOG_OPTION_ID="f75ad846"
+
 usage() {
   cat <<'USAGE'
 Usage: gh_dispatch --project OWNER/NUMBER [options]
@@ -198,6 +204,71 @@ project_items() {
       break
     fi
   done
+}
+
+# Emit `number<TAB>itemId` for every issue item. Only the mutating path needs
+# the item id, so this is kept separate from project_items' documented columns.
+item_ids_query() {
+  cat <<'GRAPHQL'
+query($id: ID!, $pageSize: Int!, $after: String) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      items(first: $pageSize, after: $after) {
+        nodes { id content { ... on Issue { number } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+GRAPHQL
+}
+
+project_item_ids() {
+  local cursor="" resp query
+  query="$(item_ids_query)"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE"         -f after="$cursor")"
+    fi
+
+    printf '%s\n' "$resp" | jq -r '
+      .data.node.items.nodes[]
+      | select(.content != null)
+      | [ .content.number, .id ] | @tsv'
+
+    if [ "$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done
+}
+
+# Move one candidate from Blocked back to Backlog so that it is re-groomed.
+# This is the only step in the script that mutates the board.
+apply_unblock() {
+  local number="$1" item_id
+
+  item_id="$(project_item_ids | awk -F'\t' -v n="$number" '$1 == n {print $2}')"
+  [ -n "$item_id" ] || die "no project item for issue #$number"
+
+  graphql "$(cat <<'GRAPHQL'
+mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $projectId
+    itemId: $itemId
+    fieldId: $fieldId
+    value: { singleSelectOptionId: $optionId }
+  }) { projectV2Item { id } }
+}
+GRAPHQL
+)" -F projectId="$PROJECT_ID" -F itemId="$item_id" \
+    -F fieldId="$STATUS_FIELD_ID" -F optionId="$STATUS_BACKLOG_OPTION_ID" \
+    > /dev/null
+
+  printf '%s\t%s\n' "$number" "Blocked->Backlog"
 }
 
 while [ $# -gt 0 ]; do
