@@ -23,8 +23,9 @@ use uuid::Uuid;
 
 /// Record the version of the record format written by this module.
 ///
-/// Readers should reject logs carrying a version they do not understand
-/// rather than attempting to interpret them.
+/// A reader could reject a log carrying a version it does not understand
+/// rather than attempting to interpret it. Replay does not currently do
+/// so.
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Capture what was known about a session at the point it was created.
