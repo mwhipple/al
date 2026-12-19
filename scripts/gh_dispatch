@@ -14,6 +14,9 @@ GRAPH="$HERE/gh_issue_graph"
 
 REPO=""
 PROJECT=""
+PROJECT_ID=""
+PROJECT_TITLE=""
+PAGE_SIZE=100
 
 usage() {
   cat <<'USAGE'
@@ -63,6 +66,112 @@ origin_repo() {
   printf '%s' "$path"
 }
 
+# Run one GraphQL operation. `gh` exits non-zero on a GraphQL error and prints
+# the message itself; the errors check below catches partial errors that still
+# exit zero.
+graphql() {
+  local q="$1"
+  shift
+  local out err
+  out="$(gh api graphql -f query="$q" "$@")" || die "gh api graphql failed"
+  err="$(printf '%s' "$out" | jq -r 'if .errors then (.errors | map(.message) | join("; ")) else "" end')"
+  [ -z "$err" ] || die "graphql error: $err"
+  printf '%s' "$out"
+}
+
+# Resolve a project reference to its node id. OWNER/NUMBER names the owner
+# explicitly; a bare NUMBER is resolved against the repository owner. A project
+# is owned by either a user or an organization, so both are tried: the API
+# returns null for the one that does not match rather than an error.
+resolve_project() {
+  local ref="$1" owner number out id
+  case "$ref" in
+    */*) owner="${ref%%/*}"; number="${ref##*/}" ;;
+    *)   owner="${REPO%%/*}"; number="$ref" ;;
+  esac
+  case "$owner" in
+    ''|*/*) die "--project owner must be a single login: $ref" ;;
+  esac
+  case "$number" in
+    ''|*[!0-9]*) die "--project number must be an integer: $ref" ;;
+  esac
+
+  out="$(gh api graphql -f query="$(project_query)" \
+    -f owner="$owner" -F number="$number")" \
+    || die "could not query project $ref"
+
+  id="$(printf '%s' "$out" | jq -r \
+    '(.data.user.projectV2 // .data.organization.projectV2) | .id // empty')"
+  [ -n "$id" ] || die "no project numbered $number owned by $owner"
+
+  PROJECT_TITLE="$(printf '%s' "$out" | jq -r \
+    '(.data.user.projectV2 // .data.organization.projectV2) | .title // ""')"
+  PROJECT_ID="$id"
+}
+
+project_query() {
+  cat <<'GRAPHQL'
+query($owner: String!, $number: Int!) {
+  user(login: $owner) { projectV2(number: $number) { id title } }
+  organization(login: $owner) { projectV2(number: $number) { id title } }
+}
+GRAPHQL
+}
+
+# Emit one TSV row per project item: number, url, status, urgency. Status and
+# Urgency are single-select fields, so an item with no value in one yields an
+# empty column rather than a missing row.
+items_query() {
+  cat <<'GRAPHQL'
+query($id: ID!, $pageSize: Int!, $after: String) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      items(first: $pageSize, after: $after) {
+        nodes {
+          content {
+            ... on Issue { number url state }
+          }
+          status: fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          urgency: fieldValueByName(name: "Urgency") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+GRAPHQL
+}
+
+project_items() {
+  local cursor="" resp query
+  query="$(items_query)"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE" \
+        -f after="$cursor")"
+    fi
+
+    printf '%s\n' "$resp" | jq -r '
+      .data.node.items.nodes[]
+      | select(.content != null)
+      | [ .content.number, .content.url,
+          (.status.name // ""), (.urgency.name // "") ]
+      | @tsv'
+
+    if [ "$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --project)
@@ -73,6 +182,11 @@ while [ $# -gt 0 ]; do
     --repo)
       [ $# -ge 2 ] || die "--repo requires a value"
       REPO="$2"
+      shift 2
+      ;;
+    --page-size)
+      [ $# -ge 2 ] || die "--page-size requires a value"
+      PAGE_SIZE="$2"
       shift 2
       ;;
     -h|--help)
