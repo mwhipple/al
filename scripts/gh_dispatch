@@ -79,6 +79,34 @@ graphql() {
   printf '%s' "$out"
 }
 
+# Emit the numbers of issues that should leave Blocked because the issue
+# blocking them has been closed.
+#
+# The dependency data comes from gh_issue_graph, which already emits
+# blockedBy/blocking triples with the state of each endpoint, so no new
+# dependency querying is needed here. A row is a candidate when the
+# relationship is blockedBy, the blocker (the `to` endpoint) is CLOSED, and
+# the blocked issue (the `from` endpoint) is currently in Blocked status on
+# the board.
+unblock_candidates() {
+  local graph_file="$1"
+  local blocked_file
+  blocked_file="$(mktemp "${TMPDIR:-/tmp}/gh_dispatch_blocked.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -f '$blocked_file'" RETURN
+
+  project_items | awk -F'\t' '$3 == "Blocked" {print $1}' | sort -u > "$blocked_file"
+  [ -s "$blocked_file" ] || return 0
+
+  # `blockedBy` reads from the blocked issue, so `from` is the candidate and
+  # `to` is the blocker whose state decides whether the block still applies.
+  awk -F'\t' '$3 == "blockedBy" && $5 == "CLOSED" {
+        n = $1
+        sub(/.*\/issues\//, "", n)
+        print n
+      }' "$graph_file" | sort -u | grep -Fxf "$blocked_file" || true
+}
+
 # Resolve a project reference to its node id. OWNER/NUMBER names the owner
 # explicitly; a bare NUMBER is resolved against the repository owner. A project
 # is owned by either a user or an organization, so both are tried: the API
