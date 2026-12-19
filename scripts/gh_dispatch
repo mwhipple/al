@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+#
+# gh_dispatch - select the next issue to work on and the role that should do it.
+#
+# This replaces the model-driven recipes/gh_manager. The selection rules are
+# deterministic, so they do not need a model to apply them; the result is a
+# single tool call whose output can be handed to an agent.
+
+set -euo pipefail
+
+PROG="${0##*/}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+GRAPH="$HERE/gh_issue_graph"
+
+REPO=""
+PROJECT=""
+
+usage() {
+  cat <<'USAGE'
+Usage: gh_dispatch --project OWNER/NUMBER [options]
+
+Select the issue that should be worked on next and print the role that should
+process it. This is the deterministic replacement for recipes/gh_manager.
+
+The role is a logical identifier (planner, groomer, implementor), never a
+file path. Callers expand it as gh_rabbit/${role}.
+
+Options:
+  --project REF       project to dispatch from, as OWNER/NUMBER or a bare
+                      NUMBER resolved against the repository owner. There is
+                      no implicit default: guessing a board is worse than
+                      requiring the flag.
+  --repo OWNER/REPO   repository (default: the origin remote)
+  -h, --help          show this message
+
+Requires: gh (authenticated) and jq.
+USAGE
+}
+
+die() {
+  echo "$PROG: $*" >&2
+  exit 1
+}
+
+# Print OWNER/REPO for the origin remote, or fail. Handles both the scp-like
+# SSH form (git@github.com:owner/repo.git) and the URL form.
+origin_repo() {
+  local url path
+  url="$(git config --get remote.origin.url 2>/dev/null)" || true
+  [ -n "$url" ] || die "could not read remote.origin.url; pass --repo OWNER/REPO"
+
+  case "$url" in
+    *://*) path="${url#*://}"; path="${path#*/}" ;;
+    *:*/*) path="${url#*:}" ;;
+    *) die "unrecognised remote URL: $url" ;;
+  esac
+
+  path="${path%.git}"
+  case "$path" in
+    */*) ;;
+    *) die "remote URL does not name OWNER/REPO: $url" ;;
+  esac
+  printf '%s' "$path"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project)
+      [ $# -ge 2 ] || die "--project requires a value"
+      PROJECT="$2"
+      shift 2
+      ;;
+    --repo)
+      [ $# -ge 2 ] || die "--repo requires a value"
+      REPO="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1"
+      ;;
+  esac
+done
+
+[ -n "$PROJECT" ] || die "--project is required"
+
+if [ -z "$REPO" ]; then
+  REPO="$(origin_repo)"
+fi
+
+case "$REPO" in
+  */*) ;;
+  *) die "--repo must be OWNER/REPO: $REPO" ;;
+esac
+
+main() {
+  die "not implemented"
+}
+
+main "$@"
