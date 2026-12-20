@@ -190,11 +190,14 @@ fi
 
 # GraphQL enum literals are bare identifiers, so they must not be quoted here.
 declare -r NORM_STATES="$(printf '%s' "$STATES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+# The branches are mutually exclusive and the `*)` arm dies, so this is assigned
+# at most once per run. `declare -r` is applied at each assignment site rather
+# than hoisted above the case, which would make the chosen arm fail.
 case "$NORM_STATES" in
-  open)        GRAPHQL_STATES='OPEN' ;;
-  closed)      GRAPHQL_STATES='CLOSED' ;;
-  open,closed) GRAPHQL_STATES='OPEN, CLOSED' ;;
-  closed,open) GRAPHQL_STATES='CLOSED, OPEN' ;;
+  open)        declare -r GRAPHQL_STATES='OPEN' ;;
+  closed)      declare -r GRAPHQL_STATES='CLOSED' ;;
+  open,closed) declare -r GRAPHQL_STATES='OPEN, CLOSED' ;;
+  closed,open) declare -r GRAPHQL_STATES='CLOSED, OPEN' ;;
   *) die "--states must list open and/or closed: $STATES" ;;
 esac
 
@@ -338,7 +341,9 @@ if [ -n "$REPO" ]; then
   # A substitution runs in a subshell, so a failure there exits only the
   # subshell and the parent carries on with a partial or empty seed set, which
   # reports as a successful run with no edges.
-  ENUM_FILE="$WORK_DIR/enumerated"
+  # Assigned only when --repo is given, so `declare -r` is applied here rather
+  # than hoisted, which would make this assignment fail.
+  declare -r ENUM_FILE="$WORK_DIR/enumerated"
   enumerate_repo "${REPO%%/*}" "${REPO##*/}" > "$ENUM_FILE"
   while IFS= read -r url; do
     [ -n "$url" ] || continue
