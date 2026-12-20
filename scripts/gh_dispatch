@@ -8,35 +8,36 @@
 
 set -euo pipefail
 
-# Name this program uses in diagnostics and usage output.
+# Name this program in diagnostics and usage output.
 declare -r PROG="${0##*/}"
-# Directory containing this script, as an absolute path.
+# Hold the absolute path of the directory containing this script.
 declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
-# Path to the gh_issue_graph script used for GraphQL queries.
+# Hold the path of the gh_issue_graph script used for GraphQL queries.
 declare -r GRAPH="$HERE/gh_issue_graph"
 
-# Repository to dispatch from, as OWNER/REPO. Empty means resolve it from the
-# origin remote; reassigned by --repo and by that fallback.
+# Hold the repository to dispatch from, as OWNER/REPO. Leave this empty to
+# resolve the repository from the origin remote; --repo and that fallback
+# reassign it.
 declare REPO=""
-# Project to dispatch from, as OWNER/NUMBER or a bare NUMBER. Reassigned by
-# --project; there is no implicit default.
+# Hold the project to dispatch from, as OWNER/NUMBER or a bare NUMBER.
+# --project reassigns this; there is no implicit default.
 declare PROJECT=""
-# Node id of the resolved project. Empty until the --project reference has been
-# resolved against the repository owner.
+# Hold the node id of the resolved project. Leave this empty until --project has
+# been resolved against the repository owner.
 declare PROJECT_ID=""
-# Title of the resolved project, for diagnostics. Empty until the --project
-# reference has been resolved.
+# Hold the title of the resolved project, for diagnostics. Leave this empty
+# until --project has been resolved.
 declare PROJECT_TITLE=""
-# Page size for GraphQL connections. Reassigned by --page-size.
+# Hold the page size for GraphQL connections. --page-size reassigns this.
 declare PAGE_SIZE=100
 
-# The board's Status single-select field and its Backlog option. The script
-# already assumes a Status field by name in items_query, so the ids for that
-# field are the same assumption expressed where a mutation needs them.
+# Hold the board's Status single-select field and its Backlog option. The script
+# already assumes a Status field by name in items_query, so these ids express
+# that same assumption where a mutation needs them.
 declare -r STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
 declare -r STATUS_BACKLOG_OPTION_ID="f75ad846"
 
-# Distinct exit codes so a caller can branch without parsing the output.
+# Hold distinct exit codes so a caller can branch without parsing the output.
 declare -r EXIT_NOTHING=0
 declare -r EXIT_TRANSITIONED=10
 declare -r EXIT_DISPATCHED=20

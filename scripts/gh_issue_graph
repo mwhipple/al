@@ -7,11 +7,11 @@
 
 set -euo pipefail
 
-# Name this program uses in diagnostics and usage output.
+# Name this program in diagnostics and usage output.
 declare -r PROG="${0##*/}"
 
-# Connection names walked during traversal. `parent` is a single Issue rather
-# than a connection, so it is not one of these.
+# Hold the connection names walked during traversal. Do not add `parent`: it is
+# a single Issue rather than a connection.
 declare -r CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
 
 issue_query() {
@@ -83,19 +83,20 @@ normalize_jq() {
 JQ
 }
 
-# Repository whose issues are enumerated as additional seeds, as OWNER/REPO.
-# Empty means no enumeration; reassigned by --repo.
+# Hold the repository whose issues are enumerated as additional seeds, as
+# OWNER/REPO. Leave this empty to skip enumeration; --repo reassigns it.
 declare REPO=""
-# Comma-separated states to enumerate and traverse. Reassigned by --states.
+# Hold the comma-separated states to enumerate and traverse. --states reassigns
+# this.
 declare STATES="open,closed"
-# Page size for GraphQL connections. Reassigned by --page-size.
+# Hold the page size for GraphQL connections. --page-size reassigns this.
 declare PAGE_SIZE=100
-# Seed issues to start traversal from, as OWNER/REPO#NUMBER. Accumulated from
-# the positional SEED arguments.
+# Hold the seed issues to start traversal from, as OWNER/REPO#NUMBER. Accumulate
+# these from the positional SEED arguments.
 declare SEEDS=""
-# Out-parameters of parse_issue_url: the owner, repository and number of the
-# issue URL it last matched. These are script-level variables that happen to be
-# assigned inside a function, and are reassigned on every successful call, so
+# Hold the out-parameters of parse_issue_url: the owner, repository and number
+# of the issue URL it last matched. These are script-level variables that happen
+# to be assigned inside a function, and every successful call reassigns them, so
 # they cannot be readonly.
 declare P_OWNER=""
 declare P_REPO=""
@@ -195,11 +196,13 @@ if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
   die "--page-size must be between 1 and 100: $PAGE_SIZE"
 fi
 
-# GraphQL enum literals are bare identifiers, so they must not be quoted here.
+# Hold the normalized states as bare GraphQL enum literals, which must not be
+# quoted here.
 declare -r NORM_STATES="$(printf '%s' "$STATES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-# The branches are mutually exclusive and the `*)` arm dies, so this is assigned
-# at most once per run. `declare -r` is applied at each assignment site rather
-# than hoisted above the case, which would make the chosen arm fail.
+# Hold the GraphQL enum literals for the selected states. The branches are
+# mutually exclusive and the `*)` arm dies, so this is assigned at most once per
+# run. Apply `declare -r` at each assignment site rather than hoisting it above
+# the case, which would make the chosen arm fail.
 case "$NORM_STATES" in
   open)        declare -r GRAPHQL_STATES='OPEN' ;;
   closed)      declare -r GRAPHQL_STATES='CLOSED' ;;
@@ -231,15 +234,16 @@ parse_issue_url() {
   return 0
 }
 
-# Scratch directory holding this run's working files, removed on exit.
+# Hold the scratch directory for this run's working files, and remove it on
+# exit.
 declare -r WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gh_issue_graph.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-# File listing issues queued for traversal.
+# Hold the file listing issues queued for traversal.
 declare -r WORKLIST="$WORK_DIR/worklist"
-# File listing issues already expanded.
+# Hold the file listing issues already expanded.
 declare -r DONE="$WORK_DIR/done"
-# JSONL file accumulating the emitted relationship records.
+# Hold the JSONL file accumulating the emitted relationship records.
 declare -r RECORDS="$WORK_DIR/records.jsonl"
 # `:` is the null command; redirecting its empty output creates each working
 # file if it is absent and truncates it if it already exists. All three are
