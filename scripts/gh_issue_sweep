@@ -8,13 +8,22 @@
 
 set -euo pipefail
 
-PROG="${0##*/}"
-HERE="$(cd "$(dirname "$0")" && pwd)"
-GRAPH="$HERE/gh_issue_graph"
+# Name this program uses in diagnostics and usage output.
+declare -r PROG="${0##*/}"
+# Directory containing this script, as an absolute path.
+declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
+# Path to the gh_issue_graph script this wrapper delegates to.
+declare -r GRAPH="$HERE/gh_issue_graph"
 
-REPO=""
-STATES=""
-PAGE_SIZE=""
+# Repository to sweep, as OWNER/REPO. Empty means resolve it from the origin
+# remote; reassigned by --repo and by that fallback.
+declare REPO=""
+# Comma-separated states for the enumerated set. Empty means the default;
+# reassigned by --states.
+declare STATES=""
+# Page size for GraphQL connections. Empty means the default; reassigned by
+# --page-size.
+declare PAGE_SIZE=""
 
 usage() {
   cat <<'USAGE'
