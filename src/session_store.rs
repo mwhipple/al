@@ -500,6 +500,10 @@ mod tests {
             metadata_with(PathBuf::from("/tmp/al-session"), "   ", "Qwen3.6-35B-A3B-GGUF").is_err()
         );
         assert!(metadata_with(PathBuf::from("/tmp/al-session"), "Test", "").is_err());
+        assert!(
+            metadata_with(PathBuf::from("/tmp/al-session"), "Test", "   ").is_err(),
+            "whitespace is not a model name either"
+        );
     }
 
     /// Deserialization is the other way a value comes into existence, so it has
@@ -520,6 +524,69 @@ mod tests {
                 "system_prompt": null,
             },
         });
+        assert!(serde_json::from_value::<Record>(encoded).is_err());
+    }
+
+    /// A log missing a field the metadata cannot do without has to be rejected
+    /// rather than replayed as a partial session.
+    #[test]
+    fn deserialization_rejects_metadata_with_a_missing_required_field() {
+        let mut encoded = serde_json::json!({
+            "type": "metadata",
+            "metadata": {
+                "cwd": "/tmp/al-session",
+                "provider": "Test",
+                "model": "Qwen3.6-35B-A3B-GGUF",
+                "model_owner": "unsloth",
+                "model_repo": "Qwen3.6-35B-A3B-GGUF",
+                "model_file": "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "model_path": "/tmp/models/Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "context_size": 2048,
+                "system_prompt": null,
+            },
+        });
+        encoded["metadata"]
+            .as_object_mut()
+            .expect("metadata should be an object")
+            .remove("provider");
+        assert!(serde_json::from_value::<Record>(encoded).is_err());
+    }
+
+    /// Optional metadata defaults to absent, so a log that omits one still
+    /// replays rather than failing to open.
+    #[test]
+    fn deserialization_treats_a_missing_optional_field_as_absent() {
+        let mut encoded = serde_json::json!({
+            "type": "metadata",
+            "metadata": {
+                "cwd": "/tmp/al-session",
+                "provider": "Test",
+                "model": "Qwen3.6-35B-A3B-GGUF",
+                "model_owner": "unsloth",
+                "model_repo": "Qwen3.6-35B-A3B-GGUF",
+                "model_file": "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "model_path": "/tmp/models/Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "context_size": 2048,
+                "system_prompt": null,
+            },
+        });
+        encoded["metadata"]
+            .as_object_mut()
+            .expect("metadata should be an object")
+            .remove("context_size");
+        let Record::Metadata { metadata } =
+            serde_json::from_value::<Record>(encoded).expect("metadata should deserialize")
+        else {
+            panic!("expected a metadata record");
+        };
+        assert_eq!(metadata.context_size, None);
+    }
+
+    /// The tag is what selects a variant, so an unrecognised one cannot be
+    /// interpreted and has to be rejected rather than skipped.
+    #[test]
+    fn deserialization_rejects_an_unknown_record_type() {
+        let encoded = serde_json::json!({ "type": "not_a_record" });
         assert!(serde_json::from_value::<Record>(encoded).is_err());
     }
 
@@ -561,6 +628,61 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("al-session-{name}-{}", Uuid::new_v4()));
         fs::create_dir_all(&directory).expect("fixture directory should be created");
         directory
+    }
+
+    /// `create_dir_all` runs on every create, so an existing directory is the
+    /// common case rather than the exceptional one.
+    #[test]
+    fn create_reuses_an_existing_directory() {
+        let directory = fixture_directory("existing");
+        let store =
+            SessionStore::create(&directory, sample_metadata()).expect("store should be created");
+        assert_eq!(
+            store.path.parent(),
+            Some(directory.as_path()),
+            "the log should be written into the directory that was asked for"
+        );
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// A session log can carry prompts, configuration and tool output, so the
+    /// restrictive mode is the point of setting one.
+    #[cfg(unix)]
+    #[test]
+    fn create_writes_a_log_that_only_its_owner_can_read() {
+        use std::os::unix::fs::MetadataExt;
+
+        let directory = fixture_directory("permissions");
+        let store =
+            SessionStore::create(&directory, sample_metadata()).expect("store should be created");
+        let mode = fs::metadata(&store.path)
+            .expect("session log should have metadata")
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "a session log must not be readable or writable by group or others"
+        );
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// An empty batch is a no-op rather than a write of nothing, so it must not
+    /// add a line to the log.
+    #[test]
+    fn write_records_accepts_an_empty_batch_without_touching_the_log() {
+        let directory = fixture_directory("empty-batch");
+        let mut store =
+            SessionStore::create(&directory, sample_metadata()).expect("store should be created");
+        store
+            .write_records(&[])
+            .expect("an empty batch should be accepted");
+        let contents = fs::read_to_string(&store.path).expect("session log should be readable");
+        assert_eq!(
+            contents.lines().count(),
+            1,
+            "an empty batch should not add a line"
+        );
+        fs::remove_dir_all(&directory).ok();
     }
 
     #[test]
@@ -639,6 +761,103 @@ mod tests {
         })
         .expect("created record should serialize");
         fs::write(&path, format!("{created}\n{created}\n")).expect("fixture log should be written");
+        assert!(SessionStore::open(&path).is_err());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// An empty log holds no creation record, so there is nothing to replay.
+    #[test]
+    fn open_rejects_an_empty_log() {
+        let directory = fixture_directory("empty");
+        let path = directory.join("fixture.jsonl");
+        fs::write(&path, "").expect("fixture file should be written");
+        assert!(SessionStore::open(&path).is_err());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// The creation record carries the session identity, so a log that opens
+    /// with anything else cannot be interpreted.
+    #[test]
+    fn open_rejects_a_log_whose_first_record_is_not_creation() {
+        let directory = fixture_directory("first");
+        let path = directory.join("fixture.jsonl");
+        let message = serde_json::to_string(&Record::Message {
+            message: Message::new(
+                Role::User,
+                1_700_000_000,
+                vec![MessageContentBlock::text("hello")],
+            ),
+        })
+        .expect("message record should serialize");
+        fs::write(&path, format!("{message}\n")).expect("fixture log should be written");
+        assert!(SessionStore::open(&path).is_err());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// A truncated or hand-edited log yields a line that is not a record, and
+    /// the line number is what makes that diagnosable.
+    #[test]
+    fn open_rejects_a_malformed_record_line() {
+        let directory = fixture_directory("malformed");
+        let path = directory.join("fixture.jsonl");
+        let created = serde_json::to_string(&Record::Created {
+            version: FORMAT_VERSION,
+            id: "fixture".to_string(),
+            created_at: 1_700_000_000,
+            metadata: sample_metadata(),
+        })
+        .expect("created record should serialize");
+        fs::write(&path, format!("{created}\nnot a record\n"))
+            .expect("fixture log should be written");
+        assert!(SessionStore::open(&path).is_err());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// The extension check has two branches: a wrong extension and no extension
+    /// at all.
+    #[test]
+    fn open_rejects_a_path_without_an_extension() {
+        let directory = fixture_directory("no-extension");
+        let path = directory.join("fixture");
+        fs::write(&path, "").expect("fixture file should be written");
+        assert!(SessionStore::open(&path).is_err());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// Opening never creates the log, so an absent path is an error rather than
+    /// an empty session.
+    #[test]
+    fn open_rejects_a_missing_session_file() {
+        let directory = fixture_directory("missing");
+        let path = directory.join("absent.jsonl");
+        assert!(SessionStore::open(&path).is_err());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// Metadata is validated on the way in, so a log carrying metadata that
+    /// could not describe a usable session is rejected when it is read back.
+    #[test]
+    fn open_rejects_a_log_carrying_metadata_that_could_not_describe_a_session() {
+        let directory = fixture_directory("bad-metadata");
+        let path = directory.join("fixture.jsonl");
+        let created = serde_json::json!({
+            "type": "created",
+            "version": FORMAT_VERSION,
+            "id": "fixture",
+            "created_at": 1_700_000_000,
+            "metadata": {
+                "cwd": "relative/path",
+                "provider": "Test",
+                "model": "Qwen3.6-35B-A3B-GGUF",
+                "model_owner": "unsloth",
+                "model_repo": "Qwen3.6-35B-A3B-GGUF",
+                "model_file": "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "model_path": "/tmp/models/Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+                "context_size": 2048,
+                "system_prompt": null,
+            },
+        });
+        fs::write(&path, format!("{created}\n")).expect("fixture log should be written");
         assert!(SessionStore::open(&path).is_err());
         fs::remove_dir_all(&directory).ok();
     }
