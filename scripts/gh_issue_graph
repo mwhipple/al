@@ -7,10 +7,12 @@
 
 set -euo pipefail
 
-PROG="${0##*/}"
+# Name this program uses in diagnostics and usage output.
+declare -r PROG="${0##*/}"
 
-# `parent` is a single Issue rather than a connection.
-CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
+# Connection names walked during traversal. `parent` is a single Issue rather
+# than a connection, so it is not one of these.
+declare -r CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
 
 issue_query() {
   cat <<GRAPHQL
@@ -81,10 +83,16 @@ normalize_jq() {
 JQ
 }
 
-REPO=""
-STATES="open,closed"
-PAGE_SIZE=100
-SEEDS=""
+# Repository whose issues are enumerated as additional seeds, as OWNER/REPO.
+# Empty means no enumeration; reassigned by --repo.
+declare REPO=""
+# Comma-separated states to enumerate and traverse. Reassigned by --states.
+declare STATES="open,closed"
+# Page size for GraphQL connections. Reassigned by --page-size.
+declare PAGE_SIZE=100
+# Seed issues to start traversal from, as OWNER/REPO#NUMBER. Accumulated from
+# the positional SEED arguments.
+declare SEEDS=""
 
 usage() {
   cat <<'USAGE'
@@ -181,7 +189,7 @@ if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
 fi
 
 # GraphQL enum literals are bare identifiers, so they must not be quoted here.
-NORM_STATES="$(printf '%s' "$STATES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+declare -r NORM_STATES="$(printf '%s' "$STATES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
 case "$NORM_STATES" in
   open)        GRAPHQL_STATES='OPEN' ;;
   closed)      GRAPHQL_STATES='CLOSED' ;;
@@ -213,12 +221,16 @@ parse_issue_url() {
   return 0
 }
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gh_issue_graph.XXXXXX")"
+# Scratch directory holding this run's working files, removed on exit.
+declare -r WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gh_issue_graph.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-WORKLIST="$WORK_DIR/worklist"
-DONE="$WORK_DIR/done"
-RECORDS="$WORK_DIR/records.jsonl"
+# File listing issues queued for traversal.
+declare -r WORKLIST="$WORK_DIR/worklist"
+# File listing issues already expanded.
+declare -r DONE="$WORK_DIR/done"
+# JSONL file accumulating the emitted relationship records.
+declare -r RECORDS="$WORK_DIR/records.jsonl"
 # `:` is the null command; redirecting its empty output creates each working
 # file if it is absent and truncates it if it already exists. All three are
 # truncated here so that every run starts from empty state.
