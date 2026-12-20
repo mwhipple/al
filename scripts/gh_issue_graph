@@ -93,6 +93,13 @@ declare PAGE_SIZE=100
 # Seed issues to start traversal from, as OWNER/REPO#NUMBER. Accumulated from
 # the positional SEED arguments.
 declare SEEDS=""
+# Out-parameters of parse_issue_url: the owner, repository and number of the
+# issue URL it last matched. These are script-level variables that happen to be
+# assigned inside a function, and are reassigned on every successful call, so
+# they cannot be readonly.
+declare P_OWNER=""
+declare P_REPO=""
+declare P_NUMBER=""
 
 usage() {
   cat <<'USAGE'
