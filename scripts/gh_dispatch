@@ -8,26 +8,38 @@
 
 set -euo pipefail
 
-PROG="${0##*/}"
-HERE="$(cd "$(dirname "$0")" && pwd)"
-GRAPH="$HERE/gh_issue_graph"
+# Name this program uses in diagnostics and usage output.
+declare -r PROG="${0##*/}"
+# Directory containing this script, as an absolute path.
+declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
+# Path to the gh_issue_graph script used for GraphQL queries.
+declare -r GRAPH="$HERE/gh_issue_graph"
 
-REPO=""
-PROJECT=""
-PROJECT_ID=""
-PROJECT_TITLE=""
-PAGE_SIZE=100
+# Repository to dispatch from, as OWNER/REPO. Empty means resolve it from the
+# origin remote; reassigned by --repo and by that fallback.
+declare REPO=""
+# Project to dispatch from, as OWNER/NUMBER or a bare NUMBER. Reassigned by
+# --project; there is no implicit default.
+declare PROJECT=""
+# Node id of the resolved project. Empty until the --project reference has been
+# resolved against the repository owner.
+declare PROJECT_ID=""
+# Title of the resolved project, for diagnostics. Empty until the --project
+# reference has been resolved.
+declare PROJECT_TITLE=""
+# Page size for GraphQL connections. Reassigned by --page-size.
+declare PAGE_SIZE=100
 
 # The board's Status single-select field and its Backlog option. The script
 # already assumes a Status field by name in items_query, so the ids for that
 # field are the same assumption expressed where a mutation needs them.
-STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
-STATUS_BACKLOG_OPTION_ID="f75ad846"
+declare -r STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
+declare -r STATUS_BACKLOG_OPTION_ID="f75ad846"
 
 # Distinct exit codes so a caller can branch without parsing the output.
-EXIT_NOTHING=0
-EXIT_TRANSITIONED=10
-EXIT_DISPATCHED=20
+declare -r EXIT_NOTHING=0
+declare -r EXIT_TRANSITIONED=10
+declare -r EXIT_DISPATCHED=20
 
 usage() {
   cat <<'USAGE'
