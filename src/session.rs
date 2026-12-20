@@ -23,8 +23,10 @@
 //! but the immediate takeaway is that session is logically
 //! significant and should be kept in decent shape.
 //!
-//! This module is locally a leaf.
-use log::{debug, trace};
+//! This module depends on [crate::session_store] to describe a session.
+use crate::session_store::{NoopStore, Record, SessionLog, SessionMetadata, SessionStore};
+use anyhow::Result;
+use log::{debug, error, trace};
 use oi_kit_agent::machine::MachineSession;
 use oi_kit_providers::{
     base::Provider,
@@ -38,7 +40,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use uuid::Uuid;
 
 /// Capture some of the more mutable data and align with some traits.
 // Clone helps provides sane Mutex behavior.
@@ -50,14 +51,36 @@ pub struct Session {
     pub cwd: PathBuf,
     /// Record the identifier for the execution (to support [MachineSession]).
     pub id: String,
+    /// Append records to the session log.
+    ///
+    /// This is shared rather than owned so that the clones taken to snapshot
+    /// a session still refer to the same log, while [Session::append_message]
+    /// can still reach it through `&mut self`.
+    ///
+    /// This is a [SessionLog] rather than a [SessionStore] so that a session
+    /// with no configured storage directory can hold a [NoopStore] instead.
+    store: Arc<Mutex<Box<dyn SessionLog + Send>>>,
 }
 impl Session {
     /// Apply the provided `message` to the session.
+    ///
+    /// The message is also appended to the session log. A failure to persist
+    /// is reported rather than propagated, since the conversation remains
+    /// usable regardless of whether the log could be written.
     pub fn append_message(&mut self, message: Message) {
         debug!("Appending to session {:?}", message);
-        self.conversation.push(message.with_generated_id_if_missing());
+        let message = message.with_generated_id_if_missing();
+        self.conversation.push(message.clone());
         debug!("Conversation length {}", self.conversation.len());
         trace!("Conversation:\n {:?}", &self.conversation);
+        match self.store.lock() {
+            Ok(mut store) => {
+                if let Err(e) = store.write_records(&[Record::Message { message }]) {
+                    error!("Failed to append to the session log: {e}");
+                }
+            }
+            Err(e) => error!("The session log is poisoned: {e}"),
+        }
     }
 }
 
@@ -87,17 +110,34 @@ pub struct ExecutionEnvironment {
 impl ExecutionEnvironment {
     /// Initialize a session for the current environment,
     /// using the provided `provider` and `model_config` for inference.
-    pub fn start_session<P: Provider + 'static>(provider: P, model_config: ModelConfig, cwd: PathBuf) -> Self {
-        let id = Uuid::new_v4().to_string();
-        ExecutionEnvironment {
+    ///
+    /// The session log is created here and the session identifier is taken
+    /// from it, so that the identifier and the log cannot drift apart.
+    ///
+    /// Where `directory` is `None` no log is written and a [NoopStore] is
+    /// used instead, so the identifier still comes from the store.
+    pub fn start_session<P: Provider + 'static>(
+        provider: P,
+        model_config: ModelConfig,
+        cwd: PathBuf,
+        directory: Option<PathBuf>,
+        metadata: SessionMetadata,
+    ) -> Result<Self> {
+        let store: Box<dyn SessionLog + Send> = match directory {
+            Some(directory) => Box::new(SessionStore::create(&directory, metadata)?),
+            None => Box::new(NoopStore::new()),
+        };
+        let id = store.id().to_string();
+        Ok(ExecutionEnvironment {
             model_config,
             provider: Arc::new(provider),
             session: Arc::new(Mutex::new(Session {
                 conversation: Conversation::empty(),
                 cwd,
                 id,
+                store: Arc::new(Mutex::new(store)),
             })),
-        }
+        })
     }
 
     /// Provide the configured model config.
