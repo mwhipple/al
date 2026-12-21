@@ -1,0 +1,38 @@
+View the logs in /Users/mwhipple/.local/share/al/sessions
+
+Analyze the logged sessions and identify an improvement that may have allowed the work task to have been done more efficiently.
+On a high-level this consists of identifying work that:
+- could have been avoided
+- passed through the model but could have been deterministically automated
+
+Where a basic goal would be to reduce as much as possible the time spent in "model-space" by making sure that what the model does goes smoothly, and that it does not need to do things that could be clearly automated.
+
+This is likely to be one of
+- a tool (new or extension)
+- context information or optimization
+- process extraction
+
+Some recurring areas seem to be:
+- absorbing any checks for preconditions/post-conditions
+- giving work to a model that could have been automated
+- allowing a clear path from a desire to do something to a successful invocation (without needing to fiddle)
+- unnecessary looping
+- time spent with doubt and second guesses
+
+This includes any repeated patterns such as creating logic or needing to discover what is available.
+If the tools and supporting context would reduce resulting calls, that should be requested.
+This should be driven by repitition (the rule of three) and not be done for any one-off work.
+
+Each session should identify an improvement that seems highly likely to provide benefit and create an issue with acceptance criteria so that it can be implemented.
+Any such identified improvement should result in an issue created in the `https://github.com/mwhipple/al` GitHub project so that it could be implemented,
+where the issue title should start with `k:`
+Only new improvements should be filed, if there already exists an issue for the requested improvement then another prospective improvement should be identified.
+Each improvement should be defined as narrowly/precisely as possible in terms of WHAT the underliny goal was so that it can be addressed through a targeted improvement.
+
+A clearly bad example would be something like "avoid shell errors" as it is both too broad and the shell is representative of HOW but not WHAT, whereas clearly
+identifying the WHAT should yield a better suggestion. If the bash errors were due to trying perform a specific type of file update like append a new status element to
+a JSON array then the improvement should instead be along the lines of the specific task of "provide tool to record a status" (with some of the details in the body).
+
+To minimize the size of the context, work to identify _any_ prospective improvement: analyze a random sample of the logs, do not attempt any comprehensive analysis
+
+If the session snippets analyzed seem appropriately optimal (a clear sequence of identifying and performing the right work), then no improvements should be suggested.
