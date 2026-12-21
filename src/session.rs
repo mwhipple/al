@@ -82,6 +82,36 @@ impl Session {
             Err(e) => error!("The session log is poisoned: {e}"),
         }
     }
+
+    /// Replace the conversation with a compacted form.
+    ///
+    /// The summary stands in for the prior history, so the conversation is
+    /// replaced rather than appended to. This matches the shape the compaction
+    /// crate produces, where a compacted history is the single summary message.
+    ///
+    /// Persistence follows [Session::append_message]: the summary is written to
+    /// the log as a [Record::Message] and a failure to persist is reported
+    /// rather than propagated, since the conversation remains usable regardless
+    /// of whether the log could be written.
+    ///
+    /// The log is append-only and carries no record that removes messages, so
+    /// it retains the messages compacted away while the conversation does not.
+    /// Replaying the log therefore yields the full history plus the summary.
+    /// That divergence is inert while resuming a session is out of scope, and
+    /// is recorded here so it is not discovered late.
+    pub fn apply_compaction(&mut self, summary: Message) {
+        let summary = summary.with_generated_id_if_missing();
+        self.conversation = Conversation::new_unvalidated(vec![summary.clone()]);
+        debug!("Compacted conversation to length {}", self.conversation.len());
+        match self.store.lock() {
+            Ok(mut store) => {
+                if let Err(e) = store.write_records(&[Record::Message { message: summary }]) {
+                    error!("Failed to append to the session log: {e}");
+                }
+            }
+            Err(e) => error!("The session log is poisoned: {e}"),
+        }
+    }
 }
 
 /// Capture the execution environment.
@@ -164,5 +194,95 @@ impl MachineSession for Session {
     fn conversation(&self) -> Option<&Conversation> {
         debug!("Accessing conversation");
         Some(&self.conversation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oi_kit_providers::conversation::message::MessageMetadata;
+    use std::fs;
+    use uuid::Uuid;
+
+    fn sample_metadata() -> SessionMetadata {
+        SessionMetadata::new(
+            PathBuf::from("/tmp/al-session"),
+            "Test".to_string(),
+            "Qwen3.6-35B-A3B-GGUF".to_string(),
+            "unsloth".to_string(),
+            "Qwen3.6-35B-A3B-GGUF".to_string(),
+            "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf".to_string(),
+            PathBuf::from("/tmp/models/Qwen3.6-35B-A3B-UD-Q4_K_S.gguf"),
+            Some(2048),
+            Some("You are Al, my personal AI assistant.".to_string()),
+        )
+        .expect("sample metadata should describe a usable session")
+    }
+
+    /// Build a session backed by a real log, along with the directory holding
+    /// it and the path of the log itself.
+    ///
+    /// The path is reconstructed rather than read from the store because the
+    /// store keeps it private, and the identifier it exposes is the stem the
+    /// store names the file for.
+    fn session_with_log(
+        messages: Vec<Message>,
+    ) -> (Session, std::path::PathBuf, std::path::PathBuf) {
+        let directory = std::env::temp_dir().join(format!("al-session-{}", Uuid::new_v4()));
+        let store =
+            SessionStore::create(&directory, sample_metadata()).expect("store should be created");
+        let id = store.id().to_string();
+        let path = directory.join(format!("{id}.jsonl"));
+        let session = Session {
+            conversation: Conversation::new_unvalidated(messages),
+            cwd: PathBuf::from("/tmp"),
+            id,
+            store: Arc::new(Mutex::new(Box::new(store) as Box<dyn SessionLog + Send>)),
+        };
+        (session, directory, path)
+    }
+
+    #[test]
+    fn applying_a_compaction_result_replaces_the_conversation_and_logs_the_summary() {
+        let (mut session, directory, path) = session_with_log(vec![
+            Message::user().with_text("first"),
+            Message::user().with_text("second"),
+        ]);
+
+        let summary = Message::user()
+            .with_text("a summary of the prior history")
+            .with_metadata(MessageMetadata::agent_only().with_compaction_summary());
+        session.apply_compaction(summary);
+
+        let conversation = session
+            .conversation()
+            .expect("a session should carry a conversation");
+        assert_eq!(
+            conversation.len(),
+            1,
+            "the summary should stand in for the prior history"
+        );
+        assert!(
+            conversation
+                .last()
+                .expect("a compacted conversation should hold a message")
+                .is_compaction_summary(),
+            "the retained message should be marked as a compaction summary"
+        );
+
+        let contents = fs::read_to_string(&path).expect("session log should be readable");
+        let records: Vec<Record> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("line should be a record"))
+            .collect();
+        match records.last().expect("the log should hold a record") {
+            Record::Message { message } => assert!(
+                message.is_compaction_summary(),
+                "the logged message should be the compaction summary"
+            ),
+            _ => panic!("the summary should be logged as a message record"),
+        }
+
+        fs::remove_dir_all(&directory).ok();
     }
 }
