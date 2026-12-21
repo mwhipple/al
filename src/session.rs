@@ -28,11 +28,13 @@ use crate::session_store::{NoopStore, Record, SessionLog, SessionMetadata, Sessi
 use anyhow::Result;
 use log::{debug, error, trace};
 use oi_kit_agent::machine::MachineSession;
+use oi_kit_context_management::CompactionOutput;
 use oi_kit_providers::{
     base::Provider,
     conversation::{
         Conversation,
         message::Message,
+        token_usage::ProviderUsage,
     },
     model::ModelConfig,
 };
@@ -111,6 +113,35 @@ impl Session {
             }
             Err(e) => error!("The session log is poisoned: {e}"),
         }
+    }
+}
+
+/// Route a compaction result into a [Session].
+///
+/// [oi_kit_context_management::compact] writes back through
+/// [CompactionOutput], so this adapts a session to receive the summary that
+/// [Session::apply_compaction] installs.
+pub struct SessionCompaction<'a> {
+    /// The session receiving the compacted form.
+    session: &'a mut Session,
+}
+
+impl<'a> SessionCompaction<'a> {
+    /// Adapt `session` to receive a compaction result.
+    pub fn new(session: &'a mut Session) -> Self {
+        Self { session }
+    }
+}
+
+impl CompactionOutput for SessionCompaction<'_> {
+    fn set_summary(&mut self, summary: Message) {
+        self.session.apply_compaction(summary);
+    }
+
+    fn set_usage(&mut self, _usage: ProviderUsage) {
+        // The session log carries no usage record in production, so there is
+        // nowhere for this to land. Populating Record::Usage is out of scope.
+        debug!("Compaction usage is not recorded in the session log");
     }
 }
 
@@ -200,7 +231,11 @@ impl MachineSession for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use oi_kit_context_management::{CompactionModel, compact};
+    use oi_kit_provider_types::errors::ProviderError;
     use oi_kit_providers::conversation::message::MessageMetadata;
+    use oi_kit_providers::conversation::token_usage::Usage;
     use std::fs;
     use uuid::Uuid;
 
@@ -282,6 +317,60 @@ mod tests {
             ),
             _ => panic!("the summary should be logged as a message record"),
         }
+
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    /// A model that returns a fixed summary, standing in for a real provider.
+    struct StubModel;
+
+    #[async_trait]
+    impl CompactionModel for StubModel {
+        async fn complete(
+            &self,
+            _system: &str,
+            _messages: &[Message],
+        ) -> Result<(Message, ProviderUsage), ProviderError> {
+            Ok((
+                Message::assistant().with_text("a summary of the prior history"),
+                ProviderUsage::new("stub".to_string(), Usage::default()),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn compacting_a_session_leaves_a_summary_marked_as_compaction() {
+        let (mut session, directory, _path) = session_with_log(vec![
+            Message::user().with_text("first"),
+            Message::user().with_text("second"),
+        ]);
+
+        let messages = session
+            .conversation()
+            .expect("a session should carry a conversation")
+            .messages()
+            .clone();
+        let mut output = SessionCompaction::new(&mut session);
+        compact(&StubModel, None, &messages, &mut output)
+            .await
+            .expect("compaction should succeed");
+
+        let conversation = session
+            .conversation()
+            .expect("a session should carry a conversation");
+        assert_eq!(
+            conversation.len(),
+            1,
+            "the summary should stand in for the prior history"
+        );
+        let summary = conversation
+            .last()
+            .expect("a compacted conversation should hold a message");
+        assert!(
+            summary.is_compaction_summary(),
+            "the retained message should carry the compaction summary metadata"
+        );
+        assert_eq!(summary.as_concat_text(), "a summary of the prior history");
 
         fs::remove_dir_all(&directory).ok();
     }
