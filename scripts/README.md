@@ -87,3 +87,54 @@ rather than just the set of issues asked for.
 
 `gh` (authenticated) and `jq`. Connections are paginated to exhaustion, since
 a truncated page would yield an incomplete subgraph.
+
+## Other scripts in this directory
+
+`gh_project_field` is not a relationship script. It reads and writes GitHub
+Project V2 field values on an issue by name, and is documented here only
+because it lives alongside the scripts above.
+
+The ProjectV2 API addresses an item, a field and an option by opaque id
+(`PVTI_...`, `PVTSSF_...`, and an option id), and exposes
+`ProjectV2ItemFieldValue` and `ProjectV2FieldConfiguration` as unions that
+cannot be selected from directly. None of those ids are discoverable from the
+issue itself, and the union requirement is not signalled by any error until a
+query has already been written. This script resolves names to ids and writes
+the inline fragments, so callers pass names only.
+
+```console
+# every field value the issue has, as field<TAB>value
+scripts/gh_project_field get --project 1 86
+
+# set a single-select field by field name and option name
+scripts/gh_project_field set --project 1 --field Status --option In progress 86
+```
+
+`--project` is required and has no implicit default: an issue can appear on
+more than one board, and guessing a board is worse than failing. It takes
+`OWNER/NUMBER` or a bare `NUMBER` resolved against the repository owner.
+
+An unresolvable field or option name fails by naming the offending value and
+listing the valid alternatives, rather than returning a GraphQL parse error.
+
+### Relation to `gh_dispatch`
+
+`gh_dispatch` moves a candidate from `Blocked` back to `Backlog` to have it
+re-groomed. That transition is expressible as a single invocation of this
+script:
+
+```console
+scripts/gh_project_field set --project "$PROJECT" --field Status --option Backlog "$number"
+```
+
+`gh_dispatch` reaches the same board state through two hardcoded ids,
+`STATUS_FIELD_ID` and `STATUS_BACKLOG_OPTION_ID`. Resolving `Status` and
+`Backlog` by name yields exactly those ids, so the two forms are equivalent:
+
+```
+gh_dispatch hardcodes: field=PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w option=f75ad846
+tool resolves:         field=PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w option=f75ad846
+```
+
+`gh_dispatch` is not migrated to this script; the equivalence is recorded here
+as the demonstration.

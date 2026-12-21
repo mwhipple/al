@@ -1,0 +1,548 @@
+#!/usr/bin/env bash
+#
+# gh_project_field - read and set GitHub Project V2 field values on an issue
+# by name, without hand-authored GraphQL.
+#
+# The ProjectV2 API addresses everything by opaque id: an item is PVTI_..., a
+# single-select field is PVTSSF_..., and a value is an option id. It also
+# exposes ProjectV2ItemFieldValue and ProjectV2FieldConfiguration as unions,
+# which cannot be selected from directly and need inline fragments. This script
+# resolves names to ids and writes the fragments, so callers pass names only.
+
+set -euo pipefail
+
+# Name this program in diagnostics and usage output.
+declare -r PROG="${0##*/}"
+
+# Hold the repository the issue belongs to, as OWNER/REPO. Leave this empty to
+# resolve the repository from the origin remote; --repo and that fallback
+# reassign it.
+declare REPO=""
+# Hold the project to read and write, as OWNER/NUMBER or a bare NUMBER.
+# --project reassigns this; there is no implicit default.
+declare PROJECT=""
+# Hold the node id of the resolved project. Leave this empty until --project
+# has been resolved against the repository owner.
+declare PROJECT_ID=""
+# Hold the title of the resolved project, for diagnostics. Leave this empty
+# until --project has been resolved.
+declare PROJECT_TITLE=""
+# Hold the page size for GraphQL connections. --page-size reassigns this.
+declare PAGE_SIZE=100
+# Hold the subcommand to run, get or set. The first positional argument
+# reassigns this and at most one is accepted.
+declare COMMAND=""
+# Hold the issue number to read or write. A positional argument reassigns this.
+declare ISSUE=""
+# Hold the name of the field to write. --field reassigns this.
+declare FIELD_NAME=""
+# Hold the name of the option to write. --option reassigns this.
+declare OPTION_NAME=""
+# Hold the id of the field resolved by resolve_field_id. Leave this empty until
+# the field name has been resolved; the set path reassigns it.
+declare FIELD_ID=""
+# Hold the id of the option resolved by resolve_option_id. Leave this empty
+# until the option name has been resolved; the set path reassigns it.
+declare OPTION_ID=""
+# Hold the cached `name<TAB>id<TAB>dataType` rows for the project's fields.
+# populate_fields reassigns this, and every caller goes through it, so the
+# field connection is walked at most once per run.
+declare FIELDS=""
+
+usage() {
+  cat <<'USAGE'
+Usage: gh_project_field get  --project REF [options] ISSUE
+       gh_project_field set  --project REF --field NAME --option NAME [options] ISSUE
+
+Read and write GitHub Project V2 field values on an issue by name.
+
+The ProjectV2 API identifies an item, a field and an option by opaque id, and
+exposes field values and field configurations as unions that cannot be selected
+from directly. This script resolves names to ids and writes the inline
+fragments, so no GraphQL is written by the caller.
+
+Commands:
+  get   print every field value the issue has, as field<TAB>value
+  set   set a single-select field by field name and option name
+
+Options:
+  --project REF       project to read and write, as OWNER/NUMBER or a bare
+                      NUMBER resolved against the repository owner. There is
+                      no implicit default: guessing a board is worse than
+                      requiring the flag.
+  --repo OWNER/REPO   repository the issue belongs to (default: the origin remote)
+  --field NAME        field to write (required by set)
+  --option NAME       option to write (required by set)
+  --page-size N       page size for GraphQL connections (1-100, default: 100)
+  -h, --help          show this message
+
+An ISSUE is a bare issue number, resolved against --repo.
+
+get renders the field types that carry a readable value: single select, text,
+number, date, iteration, label, milestone and repository. A field of any other
+type is omitted rather than guessed at, so an unrendered field is absent from
+the output rather than reported as empty.
+
+set resolves the field name to a field id and the option name to an option id.
+When either cannot be resolved it fails naming the offending value and listing
+the valid alternatives, rather than returning a GraphQL parse error.
+
+Requires: gh (authenticated) and jq.
+USAGE
+}
+
+die() {
+  echo "$PROG: $*" >&2
+  exit 1
+}
+
+# Print OWNER/REPO for the origin remote, or fail. Handles both the scp-like
+# SSH form (git@github.com:owner/repo.git) and the URL form.
+origin_repo() {
+  local url path
+  url="$(git config --get remote.origin.url 2>/dev/null)" || true
+  [ -n "$url" ] || die "could not read remote.origin.url; pass --repo OWNER/REPO"
+
+  case "$url" in
+    *://*) path="${url#*://}"; path="${path#*/}" ;;
+    *:*/*) path="${url#*:}" ;;
+    *) die "unrecognised remote URL: $url" ;;
+  esac
+
+  path="${path%.git}"
+  case "$path" in
+    */*) ;;
+    *) die "remote URL does not name OWNER/REPO: $url" ;;
+  esac
+  printf '%s' "$path"
+}
+
+# Run one GraphQL operation. `gh` exits non-zero on a GraphQL error and prints
+# the message itself; the errors check below catches partial errors that still
+# exit zero.
+graphql() {
+  local q="$1"
+  shift
+  local out err
+  out="$(gh api graphql -f query="$q" "$@")" || die "gh api graphql failed"
+  err="$(printf '%s' "$out" | jq -r 'if .errors then (.errors | map(.message) | join("; ")) else "" end')"
+  [ -z "$err" ] || die "graphql error: $err"
+  printf '%s' "$out"
+}
+
+# Resolve a project reference to its node id. OWNER/NUMBER names the owner
+# explicitly; a bare NUMBER is resolved against the repository owner. A project
+# is owned by either a user or an organization, so both are tried: the API
+# returns null for the one that does not match rather than an error.
+resolve_project() {
+  local ref="$1" owner number out id
+  case "$ref" in
+    */*) owner="${ref%%/*}"; number="${ref##*/}" ;;
+    *)   owner="${REPO%%/*}"; number="$ref" ;;
+  esac
+  case "$owner" in
+    ''|*/*) die "--project owner must be a single login: $ref" ;;
+  esac
+  case "$number" in
+    ''|*[!0-9]*) die "--project number must be an integer: $ref" ;;
+  esac
+
+  id=""
+  for kind in user organization; do
+    out="$(gh api graphql -f query="$(owner_project_query "$kind")" \
+      -f owner="$owner" -F number="$number" 2>/dev/null)" || continue
+    id="$(printf '%s' "$out" | jq -r "(.data.$kind.projectV2 // {}).id // empty")"
+    [ -n "$id" ] && break
+  done
+
+  [ -n "$id" ] || die "no project numbered $number owned by $owner"
+
+  PROJECT_TITLE="$(printf '%s' "$out" | jq -r "(.data.$kind.projectV2 // {}).title // \"\"")"
+  PROJECT_ID="$id"
+}
+
+# A project is owned by either a user or an organization, and the owner type is
+# not known in advance. Querying the type that does not match is a GraphQL error
+# rather than a null result, so the two cannot be combined into one operation.
+owner_project_query() {
+  cat <<GRAPHQL
+query(\$owner: String!, \$number: Int!) {
+  $1(login: \$owner) { projectV2(number: \$number) { id title } }
+}
+GRAPHQL
+}
+
+# Emit one TSV row per project field: name, id, dataType. The field connection
+# yields ProjectV2FieldConfiguration, a union, so the members are reached
+# through the interface they share.
+fields_query() {
+  cat <<'GRAPHQL'
+query($id: ID!, $pageSize: Int!, $after: String) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      fields(first: $pageSize, after: $after) {
+        nodes { ... on ProjectV2FieldCommon { id name dataType } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+GRAPHQL
+}
+
+# Emit `name<TAB>id<TAB>dataType` for every field on the project. The connection
+# is paginated to exhaustion, since a truncated page would hide a field and make
+# a valid name look unresolvable.
+project_fields() {
+  local cursor="" resp query
+  query="$(fields_query)"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE" \
+        -f after="$cursor")"
+    fi
+
+    printf '%s\n' "$resp" | jq -r '
+      .data.node.fields.nodes[]
+      | [ .name, .id, .dataType ] | @tsv'
+
+    if [ "$(printf '%s\n' "$resp" | jq -r '.data.node.fields.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s\n' "$resp" | jq -r '.data.node.fields.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done
+}
+
+# Load the project's fields into FIELDS once per run.
+populate_fields() {
+  [ -n "$FIELDS" ] || FIELDS="$(project_fields)"
+}
+
+# Join the first column of FIELDS into a comma-separated list, for the
+# "valid alternatives" half of a resolution error.
+field_list() {
+  printf '%s\n' "$FIELDS" | awk -F'\t' '
+    NF { if (n++) printf ", "; printf "%s", $1 }'
+}
+
+# Join the first column of a `name<TAB>id` stream into a comma-separated list.
+option_list() {
+  printf '%s\n' "$1" | awk -F'\t' '
+    NF { if (n++) printf ", "; printf "%s", $1 }'
+}
+
+# Join the names of the single-select fields into a comma-separated list, so a
+# field of another type can point at the fields that set does accept.
+single_select_names() {
+  printf '%s\n' "$FIELDS" | awk -F'\t' '
+    NF && $3 == "SINGLE_SELECT" { if (n++) printf ", "; printf "%s", $1 }'
+}
+
+# Emit `number<TAB>itemId` for every issue item on the project.
+item_ids_query() {
+  cat <<'GRAPHQL'
+query($id: ID!, $pageSize: Int!, $after: String) {
+  node(id: $id) {
+    ... on ProjectV2 {
+      items(first: $pageSize, after: $after) {
+        nodes { id content { ... on Issue { number } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+GRAPHQL
+}
+
+project_item_ids() {
+  local cursor="" resp query
+  query="$(item_ids_query)"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -F id="$PROJECT_ID" -F pageSize="$PAGE_SIZE" \
+        -f after="$cursor")"
+    fi
+
+    printf '%s\n' "$resp" | jq -r '
+      .data.node.items.nodes[]
+      | select(.content != null)
+      | [ .content.number, .id ] | @tsv'
+
+    if [ "$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s\n' "$resp" | jq -r '.data.node.items.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done
+}
+
+# Resolve an issue number to the id of its item on the project. An issue that
+# is not on the board has no item, so this is also the check that the issue is
+# on the board at all.
+resolve_item_id() {
+  local number="$1" item_id
+  item_id="$(project_item_ids | awk -F'\t' -v n="$number" '$1 == n {print $2}')"
+  [ -n "$item_id" ] || die "issue #$number is not on project '$PROJECT_TITLE'"
+  printf '%s' "$item_id"
+}
+
+# Read every field value the item has. ProjectV2ItemFieldValue is a union, so
+# each member is selected through its own inline fragment, and `field` is
+# repeated inside each one because it cannot be selected on the union itself.
+field_values_query() {
+  cat <<'GRAPHQL'
+query($itemId: ID!, $pageSize: Int!, $after: String) {
+  node(id: $itemId) {
+    ... on ProjectV2Item {
+      fieldValues(first: $pageSize, after: $after) {
+        nodes {
+          ... on ProjectV2ItemFieldSingleSelectValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            name
+          }
+          ... on ProjectV2ItemFieldTextValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            text
+          }
+          ... on ProjectV2ItemFieldNumberValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            number
+          }
+          ... on ProjectV2ItemFieldDateValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            date
+          }
+          ... on ProjectV2ItemFieldIterationValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            title
+          }
+          ... on ProjectV2ItemFieldLabelValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            labels(first: $pageSize) { nodes { name } }
+          }
+          ... on ProjectV2ItemFieldMilestoneValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            milestone { title }
+          }
+          ... on ProjectV2ItemFieldRepositoryValue {
+            field { ... on ProjectV2FieldCommon { name } }
+            repository { nameWithOwner }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+GRAPHQL
+}
+
+# Emit `field<TAB>value` for every field value the item has, ordered by field
+# name. The API returns values in field order and offers no order-by-name, so
+# the ordering is imposed here to keep the output stable across runs.
+read_fields() {
+  local item_id="$1" cursor="" resp query
+  query="$(field_values_query)"
+  while :; do
+    if [ -z "$cursor" ]; then
+      resp="$(graphql "$query" -F itemId="$item_id" -F pageSize="$PAGE_SIZE")"
+    else
+      resp="$(graphql "$query" -F itemId="$item_id" -F pageSize="$PAGE_SIZE" \
+        -f after="$cursor")"
+    fi
+
+    printf '%s\n' "$resp" | jq -r '
+      .data.node.fieldValues.nodes[]
+      | .field.name as $name
+      | [ $name,
+          ( .name
+            // .text
+            // (if .number != null then (.number | tostring) else null end)
+            // .date
+            // .title
+            // (if .labels then ([.labels.nodes[].name] | join(", ")) else null end)
+            // (if .milestone then .milestone.title else null end)
+            // (if .repository then .repository.nameWithOwner else null end)
+            // ""
+          )
+        ]
+      | @tsv'
+
+    if [ "$(printf '%s\n' "$resp" | jq -r '.data.node.fieldValues.pageInfo.hasNextPage')" = "true" ]; then
+      cursor="$(printf '%s\n' "$resp" | jq -r '.data.node.fieldValues.pageInfo.endCursor')"
+    else
+      break
+    fi
+  done | sort
+}
+
+# Emit `name<TAB>id` for every option of a single-select field. The field is
+# addressed by its node id, so the single-select member is reached through an
+# inline fragment on node().
+options_query() {
+  cat <<'GRAPHQL'
+query($fieldId: ID!) {
+  node(id: $fieldId) {
+    ... on ProjectV2SingleSelectField { name options { id name } }
+  }
+}
+GRAPHQL
+}
+
+field_options() {
+  local field_id="$1" resp
+  resp="$(graphql "$(options_query)" -F fieldId="$field_id")"
+  printf '%s\n' "$resp" | jq -r '
+    (.data.node.options // [])[] | [ .name, .id ] | @tsv'
+}
+
+# Resolve a field name to its id. An unresolvable name fails by naming the
+# offending value and listing the fields that do exist, and a name that resolves
+# to a field of another type says so rather than failing inside the mutation.
+resolve_field_id() {
+  local name="$1" row id data_type
+  row="$(printf '%s\n' "$FIELDS" | awk -F'\t' -v n="$name" '$1 == n {print; exit}')"
+  [ -n "$row" ] || die "no field named '$name' on project '$PROJECT_TITLE'; valid fields: $(field_list)"
+
+  id="$(printf '%s' "$row" | cut -f2)"
+  data_type="$(printf '%s' "$row" | cut -f3)"
+  if [ "$data_type" != "SINGLE_SELECT" ]; then
+    die "field '$name' is of type $data_type; set writes single-select fields only: $(single_select_names)"
+  fi
+  printf '%s' "$id"
+}
+
+# Resolve an option name to its id within an already-resolved field.
+resolve_option_id() {
+  local field_name="$1" option_name="$2" opts row
+  opts="$(field_options "$FIELD_ID")"
+  row="$(printf '%s\n' "$opts" | awk -F'\t' -v n="$option_name" '$1 == n {print; exit}')"
+  [ -n "$row" ] || die "no option named '$option_name' for field '$field_name'; valid options: $(option_list "$opts")"
+  printf '%s' "$row" | cut -f2
+}
+
+# Write one single-select value. This is the only step in the script that
+# mutates the board.
+write_field() {
+  local item_id="$1"
+  graphql "$(cat <<'GRAPHQL'
+mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $projectId
+    itemId: $itemId
+    fieldId: $fieldId
+    value: { singleSelectOptionId: $optionId }
+  }) { projectV2Item { id } }
+}
+GRAPHQL
+)" -F projectId="$PROJECT_ID" -F itemId="$item_id" \
+    -F fieldId="$FIELD_ID" -F optionId="$OPTION_ID" > /dev/null
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    get|set)
+      [ -z "$COMMAND" ] || die "only one command is accepted, not $COMMAND and $1"
+      COMMAND="$1"
+      shift
+      ;;
+    --project)
+      [ $# -ge 2 ] || die "--project requires a value"
+      PROJECT="$2"
+      shift 2
+      ;;
+    --repo)
+      [ $# -ge 2 ] || die "--repo requires a value"
+      REPO="$2"
+      shift 2
+      ;;
+    --field)
+      [ $# -ge 2 ] || die "--field requires a value"
+      FIELD_NAME="$2"
+      shift 2
+      ;;
+    --option)
+      [ $# -ge 2 ] || die "--option requires a value"
+      OPTION_NAME="$2"
+      shift 2
+      ;;
+    --page-size)
+      [ $# -ge 2 ] || die "--page-size requires a value"
+      PAGE_SIZE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      die "unknown option: $1"
+      ;;
+    *)
+      [ -z "$ISSUE" ] || die "unexpected argument: $1"
+      ISSUE="$1"
+      shift
+      ;;
+  esac
+done
+
+case "$PAGE_SIZE" in
+  ''|*[!0-9]*) die "--page-size must be an integer: $PAGE_SIZE" ;;
+esac
+if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
+  die "--page-size must be between 1 and 100: $PAGE_SIZE"
+fi
+
+[ -n "$COMMAND" ] || { usage >&2; exit 1; }
+[ -n "$PROJECT" ] || die "--project is required"
+[ -n "$ISSUE" ] || die "an issue number is required"
+case "$ISSUE" in
+  ''|*[!0-9]*) die "issue must be a number: $ISSUE" ;;
+esac
+
+case "$COMMAND" in
+  get)
+    [ -z "$FIELD_NAME" ] || die "--field applies to set, not get"
+    [ -z "$OPTION_NAME" ] || die "--option applies to set, not get"
+    ;;
+  set)
+    [ -n "$FIELD_NAME" ] || die "set requires --field"
+    [ -n "$OPTION_NAME" ] || die "set requires --option"
+    ;;
+esac
+
+if [ -z "$REPO" ]; then
+  REPO="$(origin_repo)"
+fi
+
+case "$REPO" in
+  */*) ;;
+  *) die "--repo must be OWNER/REPO: $REPO" ;;
+esac
+
+main() {
+  resolve_project "$PROJECT"
+
+  local item_id
+  item_id="$(resolve_item_id "$ISSUE")"
+
+  case "$COMMAND" in
+    get)
+      read_fields "$item_id"
+      ;;
+    set)
+      populate_fields
+      FIELD_ID="$(resolve_field_id "$FIELD_NAME")"
+      OPTION_ID="$(resolve_option_id "$FIELD_NAME" "$OPTION_NAME")"
+      write_field "$item_id"
+      printf '%s\t%s\t%s\n' "$ISSUE" "$FIELD_NAME" "$OPTION_NAME"
+      ;;
+  esac
+}
+
+main "$@"
