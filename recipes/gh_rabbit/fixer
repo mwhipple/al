@@ -1,4 +1,4 @@
-- Work on the provided ticket
+- Work on the specified ticket
 - There should be a PR linked to the ticket, if there is not change the status to Blocked
 - Change to the branch associated with the PR
 - Select the first encountered unresolved comment from the PR (either inline or PR-level)

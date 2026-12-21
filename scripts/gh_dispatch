@@ -8,26 +8,39 @@
 
 set -euo pipefail
 
-PROG="${0##*/}"
-HERE="$(cd "$(dirname "$0")" && pwd)"
-GRAPH="$HERE/gh_issue_graph"
+# Name this program in diagnostics and usage output.
+declare -r PROG="${0##*/}"
+# Hold the absolute path of the directory containing this script.
+declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
+# Hold the path of the gh_issue_graph script used for GraphQL queries.
+declare -r GRAPH="$HERE/gh_issue_graph"
 
-REPO=""
-PROJECT=""
-PROJECT_ID=""
-PROJECT_TITLE=""
-PAGE_SIZE=100
+# Hold the repository to dispatch from, as OWNER/REPO. Leave this empty to
+# resolve the repository from the origin remote; --repo and that fallback
+# reassign it.
+declare REPO=""
+# Hold the project to dispatch from, as OWNER/NUMBER or a bare NUMBER.
+# --project reassigns this; there is no implicit default.
+declare PROJECT=""
+# Hold the node id of the resolved project. Leave this empty until --project has
+# been resolved against the repository owner.
+declare PROJECT_ID=""
+# Hold the title of the resolved project, for diagnostics. Leave this empty
+# until --project has been resolved.
+declare PROJECT_TITLE=""
+# Hold the page size for GraphQL connections. --page-size reassigns this.
+declare PAGE_SIZE=100
 
-# The board's Status single-select field and its Backlog option. The script
-# already assumes a Status field by name in items_query, so the ids for that
-# field are the same assumption expressed where a mutation needs them.
-STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
-STATUS_BACKLOG_OPTION_ID="f75ad846"
+# Hold the board's Status single-select field and its Backlog option. The script
+# already assumes a Status field by name in items_query, so these ids express
+# that same assumption where a mutation needs them.
+declare -r STATUS_FIELD_ID="PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w"
+declare -r STATUS_BACKLOG_OPTION_ID="f75ad846"
 
-# Distinct exit codes so a caller can branch without parsing the output.
-EXIT_NOTHING=0
-EXIT_TRANSITIONED=10
-EXIT_DISPATCHED=20
+# Hold distinct exit codes so a caller can branch without parsing the output.
+declare -r EXIT_NOTHING=0
+declare -r EXIT_TRANSITIONED=10
+declare -r EXIT_DISPATCHED=20
 
 usage() {
   cat <<'USAGE'

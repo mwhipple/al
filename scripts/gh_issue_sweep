@@ -8,13 +8,22 @@
 
 set -euo pipefail
 
-PROG="${0##*/}"
-HERE="$(cd "$(dirname "$0")" && pwd)"
-GRAPH="$HERE/gh_issue_graph"
+# Name this program in diagnostics and usage output.
+declare -r PROG="${0##*/}"
+# Hold the absolute path of the directory containing this script.
+declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
+# Hold the path of the gh_issue_graph script this wrapper delegates to.
+declare -r GRAPH="$HERE/gh_issue_graph"
 
-REPO=""
-STATES=""
-PAGE_SIZE=""
+# Hold the repository to sweep, as OWNER/REPO. Leave this empty to resolve the
+# repository from the origin remote; --repo and that fallback reassign it.
+declare REPO=""
+# Hold the comma-separated states for the enumerated set. Leave this empty for
+# the default; --states reassigns it.
+declare STATES=""
+# Hold the page size for GraphQL connections. Leave this empty for the default;
+# --page-size reassigns it.
+declare PAGE_SIZE=""
 
 usage() {
   cat <<'USAGE'

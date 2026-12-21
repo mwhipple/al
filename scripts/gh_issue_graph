@@ -7,10 +7,12 @@
 
 set -euo pipefail
 
-PROG="${0##*/}"
+# Name this program in diagnostics and usage output.
+declare -r PROG="${0##*/}"
 
-# `parent` is a single Issue rather than a connection.
-CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
+# Hold the connection names walked during traversal. Do not add `parent`: it is
+# a single Issue rather than a connection.
+declare -r CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
 
 issue_query() {
   cat <<GRAPHQL
@@ -81,10 +83,24 @@ normalize_jq() {
 JQ
 }
 
-REPO=""
-STATES="open,closed"
-PAGE_SIZE=100
-SEEDS=""
+# Hold the repository whose issues are enumerated as additional seeds, as
+# OWNER/REPO. Leave this empty to skip enumeration; --repo reassigns it.
+declare REPO=""
+# Hold the comma-separated states to enumerate and traverse. --states reassigns
+# this.
+declare STATES="open,closed"
+# Hold the page size for GraphQL connections. --page-size reassigns this.
+declare PAGE_SIZE=100
+# Hold the seed issues to start traversal from, as OWNER/REPO#NUMBER. Accumulate
+# these from the positional SEED arguments.
+declare SEEDS=""
+# Hold the out-parameters of parse_issue_url: the owner, repository and number
+# of the issue URL it last matched. These are script-level variables that happen
+# to be assigned inside a function, and every successful call reassigns them, so
+# they cannot be readonly.
+declare P_OWNER=""
+declare P_REPO=""
+declare P_NUMBER=""
 
 usage() {
   cat <<'USAGE'
@@ -180,13 +196,18 @@ if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
   die "--page-size must be between 1 and 100: $PAGE_SIZE"
 fi
 
-# GraphQL enum literals are bare identifiers, so they must not be quoted here.
-NORM_STATES="$(printf '%s' "$STATES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+# Hold the normalized states as bare GraphQL enum literals, which must not be
+# quoted here.
+declare -r NORM_STATES="$(printf '%s' "$STATES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+# Hold the GraphQL enum literals for the selected states. The branches are
+# mutually exclusive and the `*)` arm dies, so this is assigned at most once per
+# run. Apply `declare -r` at each assignment site rather than hoisting it above
+# the case, which would make the chosen arm fail.
 case "$NORM_STATES" in
-  open)        GRAPHQL_STATES='OPEN' ;;
-  closed)      GRAPHQL_STATES='CLOSED' ;;
-  open,closed) GRAPHQL_STATES='OPEN, CLOSED' ;;
-  closed,open) GRAPHQL_STATES='CLOSED, OPEN' ;;
+  open)        declare -r GRAPHQL_STATES='OPEN' ;;
+  closed)      declare -r GRAPHQL_STATES='CLOSED' ;;
+  open,closed) declare -r GRAPHQL_STATES='OPEN, CLOSED' ;;
+  closed,open) declare -r GRAPHQL_STATES='CLOSED, OPEN' ;;
   *) die "--states must list open and/or closed: $STATES" ;;
 esac
 
@@ -213,12 +234,17 @@ parse_issue_url() {
   return 0
 }
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gh_issue_graph.XXXXXX")"
+# Hold the scratch directory for this run's working files, and remove it on
+# exit.
+declare -r WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gh_issue_graph.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-WORKLIST="$WORK_DIR/worklist"
-DONE="$WORK_DIR/done"
-RECORDS="$WORK_DIR/records.jsonl"
+# Hold the file listing issues queued for traversal.
+declare -r WORKLIST="$WORK_DIR/worklist"
+# Hold the file listing issues already expanded.
+declare -r DONE="$WORK_DIR/done"
+# Hold the JSONL file accumulating the emitted relationship records.
+declare -r RECORDS="$WORK_DIR/records.jsonl"
 # `:` is the null command; redirecting its empty output creates each working
 # file if it is absent and truncates it if it already exists. All three are
 # truncated here so that every run starts from empty state.
@@ -326,7 +352,9 @@ if [ -n "$REPO" ]; then
   # A substitution runs in a subshell, so a failure there exits only the
   # subshell and the parent carries on with a partial or empty seed set, which
   # reports as a successful run with no edges.
-  ENUM_FILE="$WORK_DIR/enumerated"
+  # Assigned only when --repo is given, so `declare -r` is applied here rather
+  # than hoisted, which would make this assignment fail.
+  declare -r ENUM_FILE="$WORK_DIR/enumerated"
   enumerate_repo "${REPO%%/*}" "${REPO##*/}" > "$ENUM_FILE"
   while IFS= read -r url; do
     [ -n "$url" ] || continue

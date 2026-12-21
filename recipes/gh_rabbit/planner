@@ -1,4 +1,4 @@
-- Retrieve a ticket with Ready status using the `gh` CLI
+- Work on the specified issue.
 - The ticket should include grooming notes indicating that it is ready for work
   - If the ticket does not include such notes, change its status to Backlog
 - If the ticket already includes a plan:
