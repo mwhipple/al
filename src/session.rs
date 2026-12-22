@@ -39,6 +39,7 @@ use oi_kit_providers::{
     model::ModelConfig,
 };
 use std::{
+    collections::HashSet,
     num::NonZero,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -86,34 +87,113 @@ impl Session {
         }
     }
 
-    /// Replace the conversation with a compacted form.
+    /// Replace the conversation with `conversation`.
     ///
-    /// The summary stands in for the prior history, so the conversation is
-    /// replaced rather than appended to. This matches the shape the compaction
-    /// crate produces, where a compacted history is the single summary message.
+    /// Compaction produces a whole replacement rather than a single message: the
+    /// prior history is retained but hidden from the agent, and the summary,
+    /// continuation and reissued prompt are appended to it. Every message the
+    /// replacement does not already hold is written to the log, so the summary
+    /// is recorded without duplicating the history it stands in for.
     ///
-    /// Persistence follows [Session::append_message]: the summary is written to
-    /// the log as a [Record::Message] and a failure to persist is reported
-    /// rather than propagated, since the conversation remains usable regardless
-    /// of whether the log could be written.
+    /// Persistence follows [Session::append_message]: a failure to persist is
+    /// reported rather than propagated, since the conversation remains usable
+    /// regardless of whether the log could be written.
     ///
     /// The log is append-only and carries no record that removes messages, so
     /// it retains the messages compacted away while the conversation does not.
     /// Replaying the log therefore yields the full history plus the summary.
     /// That divergence is inert while resuming a session is out of scope, and
     /// is recorded here so it is not discovered late.
-    pub fn apply_compaction(&mut self, summary: Message) {
-        let summary = summary.with_generated_id_if_missing();
-        self.conversation = Conversation::new_unvalidated(vec![summary.clone()]);
-        debug!("Compacted conversation to length {}", self.conversation.len());
+    pub fn replace_conversation(&mut self, conversation: Conversation) {
+        let retained: HashSet<&str> = self
+            .conversation
+            .messages()
+            .iter()
+            .filter_map(|message| message.id.as_deref())
+            .collect();
+        let added: Vec<Record> = conversation
+            .messages()
+            .iter()
+            .filter(|message| match message.id.as_deref() {
+                Some(id) => !retained.contains(id),
+                None => true,
+            })
+            .map(|message| Record::Message {
+                message: message.clone(),
+            })
+            .collect();
+
+        self.conversation = conversation;
+        debug!("Conversation replaced with length {}", self.conversation.len());
+
+        if added.is_empty() {
+            return;
+        }
         match self.store.lock() {
             Ok(mut store) => {
-                if let Err(e) = store.write_records(&[Record::Message { message: summary }]) {
+                if let Err(e) = store.write_records(&added) {
                     error!("Failed to append to the session log: {e}");
                 }
             }
             Err(e) => error!("The session log is poisoned: {e}"),
         }
+    }
+
+    /// Replace the conversation with a compacted form.
+    ///
+    /// The summary stands in for the prior history, so the conversation is
+    /// replaced rather than appended to.
+    pub fn apply_compaction(&mut self, summary: Message) {
+        self.replace_conversation(Conversation::new_unvalidated(vec![
+            summary.with_generated_id_if_missing(),
+        ]));
+    }
+
+    /// Change the visibility of the message identified by `message_id`.
+    ///
+    /// Compaction archives the exchange it summarized and re-reveals a prompt it
+    /// abandoned, so visibility is part of the compacted result rather than a
+    /// presentation concern. The log is append-only and carries no record that
+    /// revises a message, so this is not persisted.
+    pub fn set_message_visibility(
+        &mut self,
+        message_id: &str,
+        user_visible: bool,
+        agent_visible: bool,
+    ) {
+        match self.message_mut(message_id) {
+            Some(message) => {
+                message.metadata.user_visible = user_visible;
+                message.metadata.agent_visible = agent_visible;
+            }
+            None => debug!("No message {message_id} in the conversation"),
+        }
+    }
+
+    /// Record an operation note on the message identified by `message_id`.
+    ///
+    /// The in-band compaction path reads its request note back off the
+    /// conversation to harvest the reply, so dropping this would silently break
+    /// it. As with visibility, the log carries no record that revises a message.
+    pub fn set_message_operation_note(
+        &mut self,
+        message_id: &str,
+        operation: &str,
+        key: &str,
+        value: serde_json::Value,
+    ) {
+        match self.message_mut(message_id) {
+            Some(message) => message.metadata.set_operation_note(operation, key, value),
+            None => debug!("No message {message_id} in the conversation"),
+        }
+    }
+
+    /// Find the message identified by `message_id` within the conversation.
+    fn message_mut(&mut self, message_id: &str) -> Option<&mut Message> {
+        self.conversation
+            .messages_mut()
+            .iter_mut()
+            .find(|message| message.id.as_deref() == Some(message_id))
     }
 }
 

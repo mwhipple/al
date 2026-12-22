@@ -7,20 +7,22 @@ use crate::{
     forwarding_inference::ForwardingInference,
     session::{ExecutionEnvironment, Session},
     shell::Shell,
+    token_estimator::CharacterTokenEstimator,
     al_inference_runner::InferenceRunner,
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use log::{debug, info, trace};
 use oi_kit_agent::{
+    compaction::{CompactionEffect, CompactionOperation},
     events::AgentEvent,
     inference::{InferenceEffect, InferenceRequestPreparer, PreparedInferenceRequest},
     machine::{EffectHandler, SessionLoader, StateMachine, Step},
-    operation::{Emitter, InferenceInput, MachineEffect},
+    operation::{ConversationEffect, Emitter, InferenceInput, MachineEffect},
     tool::ToolOperation,
     unhandled_tool_calls::UnhandledToolCallsOperation,
 };
-use oi_kit_context_management::ProviderModel;
+use oi_kit_context_management::{DEFAULT_COMPACTION_THRESHOLD, ProviderModel};
 use oi_kit_providers::{
     base::Provider,
     conversation::{
@@ -30,7 +32,7 @@ use oi_kit_providers::{
     },
     model::ModelConfig,
 };
-use std::sync::Arc;
+use std::{num::NonZero, sync::Arc};
 use tokio::{
     sync::mpsc::UnboundedReceiver,
     task::JoinHandle,
@@ -75,12 +77,29 @@ impl InferenceRequestPreparer<Session> for RequestContext {
 /// (and satsifies corresponding type constraints).
 /// Thisre's some supporting documentation here:
 /// <https://goose-docs.ai/docs/oi-kit/concepts/state-machine>
-#[derive(Debug)]
 pub enum Effect {
     /// Represent a message within a conversation.
     Message(Message),
     /// Provide usage information.
     Usage(ProviderUsage),
+    /// Carry a conversation mutation emitted by an operation.
+    ///
+    /// Compaction reports the compacted result, along with the visibility and
+    /// note changes that go with it, as [ConversationEffect]s.
+    Conversation(ConversationEffect),
+}
+
+/// [ConversationEffect] does not implement [std::fmt::Debug], so the mutations
+/// it carries are named without their payload. The effect handler logs each one
+/// as it is applied.
+impl std::fmt::Debug for Effect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(message) => f.debug_tuple("Message").field(message).finish(),
+            Self::Usage(usage) => f.debug_tuple("Usage").field(usage).finish(),
+            Self::Conversation(_) => f.write_str("Conversation"),
+        }
+    }
 }
 /// Satisfy [InferenceEffect] dependency.
 impl From<Message> for Effect {
@@ -88,6 +107,14 @@ impl From<Message> for Effect {
         Self::Message(message)
     }
 }
+/// Satisfy the [CompactionEffect] dependency.
+impl From<ConversationEffect> for Effect {
+    fn from(effect: ConversationEffect) -> Self {
+        Self::Conversation(effect)
+    }
+}
+/// Satisfy the [CompactionEffect] dependency.
+impl CompactionEffect for Effect {}
 /// Support use with an [InferenceRunner].
 impl InferenceEffect for Effect {
     fn record_usage(usage: ProviderUsage) -> Self {
@@ -100,8 +127,12 @@ impl InferenceEffect for Effect {
 /// rant available at www.mattwhipple.com
 impl MachineEffect for Effect {
     fn ensure_message_ids(&mut self) {
-        if let Self::Message(message) = self {
-            *message = message.clone().with_generated_id_if_missing();
+        match self {
+            Self::Message(message) => {
+                *message = message.clone().with_generated_id_if_missing();
+            }
+            Self::Conversation(effect) => effect.ensure_message_ids(),
+            Self::Usage(_) => {}
         }
     }
 }
@@ -135,7 +166,11 @@ pub struct Runtime<S: Sinker> {
     /// This is constructed from the [ExecutionEnvironment] rather than from a
     /// provider or model configuration of its own, so compaction summarizes
     /// against the same model that answers the conversation.
-    compaction_model: Arc<ProviderModel>,
+    ///
+    /// Compaction is gated against the allocated context window, so with no
+    /// window configured there is nothing to compare against and no operation
+    /// is added to the machine.
+    compaction: Option<Arc<CompactionOperation>>,
 }
 impl<S: Sinker> Runtime<S> {
     /// Produce a runtime with the provided fields.
@@ -144,10 +179,19 @@ impl<S: Sinker> Runtime<S> {
           exec: ExecutionEnvironment,
           sinker: S,
           system_prompt: String,
+          context_size: Option<NonZero<u32>>,
     ) -> Self {
         let request_context = Arc::new(RequestContext { system_prompt });
         let compaction_model = Arc::new(ProviderModel::new(exec.provider(), exec.model_config()));
-        Runtime { cancel, exec, sinker, request_context, compaction_model }
+        let compaction = context_size.map(|size| {
+            Arc::new(CompactionOperation::new(
+                compaction_model,
+                Arc::new(CharacterTokenEstimator),
+                size.get() as usize,
+                DEFAULT_COMPACTION_THRESHOLD,
+            ))
+        });
+        Runtime { cancel, exec, sinker, request_context, compaction }
     }
 
     /// Produce a snapshot of the contained Session.
@@ -166,7 +210,7 @@ impl<S: Sinker> Runtime<S> {
         let emitter = Emitter::new(tx, self.cancel.clone());
         let sink = self.sinker.sink(rx);
         let id = self.session_snapshot().id;
-        let machine = agent(self.exec.provider(), self.exec.model_config(), self.cancel.clone(), self.request_context.clone());
+        let machine = agent(self.exec.provider(), self.exec.model_config(), self.cancel.clone(), self.request_context.clone(), self.compaction.clone());
         let result = machine.run(self, &id, &emitter).await;
         drop(emitter);
         let _ = sink.await?;
@@ -198,6 +242,37 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
                 Effect::Message(message) => {
                     info!("Received message effect");
                     session.lock().unwrap().append_message(message.clone());
+                },
+                Effect::Conversation(ConversationEffect::AppendMessage(message)) => {
+                    info!("Received append message effect");
+                    session.lock().unwrap().append_message(message.clone());
+                },
+                Effect::Conversation(ConversationEffect::ReplaceConversation(conversation)) => {
+                    info!("Received replace conversation effect");
+                    session.lock().unwrap().replace_conversation(conversation.clone());
+                },
+                Effect::Conversation(ConversationEffect::SetMessageVisibility {
+                    message_id,
+                    user_visible,
+                    agent_visible,
+                }) => {
+                    info!("Received set message visibility effect");
+                    session.lock().unwrap()
+                        .set_message_visibility(message_id, *user_visible, *agent_visible);
+                },
+                Effect::Conversation(ConversationEffect::SetMessageOperationNote {
+                    message_id,
+                    operation,
+                    key,
+                    value,
+                }) => {
+                    info!("Received set message operation note effect");
+                    session.lock().unwrap().set_message_operation_note(
+                        message_id,
+                        operation,
+                        key,
+                        value.clone(),
+                    );
                 },
                 _ => {
                     info!("Received effect: {:?}", effect);
@@ -231,6 +306,7 @@ fn agent(
      model: ModelConfig,
      cancel: CancellationToken,
      request_context: Arc<RequestContext>,
+     compaction: Option<Arc<CompactionOperation>>,
 ) -> StateMachine<'static, Session, Effect> {
     let inferrer = InferenceRunner::<Session, Effect>::new(provider, model)
         .with_request_preparer(request_context);
@@ -239,14 +315,16 @@ fn agent(
         debug!("Apply inference? {}", result);
         result
     });
-    StateMachine::new(
-        vec![
-            Step::Operation(Arc::new(
-                ToolOperation::<Session>::new().with_async_tool::<Shell>(),
-            )),
-            Step::Operation(Arc::new(UnhandledToolCallsOperation::new())),
-            Step::Inference(Arc::new(poker)),
-        ],
-        cancel,
-    )
+    let mut steps: Vec<Step<'static, Session, Effect>> = Vec::new();
+    // Compaction has to run ahead of anything that reacts to an assistant reply,
+    // so an in-band summary is harvested before tool execution sees it.
+    if let Some(compaction) = compaction {
+        steps.push(Step::Operation(compaction));
+    }
+    steps.push(Step::Operation(Arc::new(
+        ToolOperation::<Session>::new().with_async_tool::<Shell>(),
+    )));
+    steps.push(Step::Operation(Arc::new(UnhandledToolCallsOperation::new())));
+    steps.push(Step::Inference(Arc::new(poker)));
+    StateMachine::new(steps, cancel)
 }

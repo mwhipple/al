@@ -71,6 +71,7 @@ mod runtime;
 mod session;
 mod session_store;
 mod shell;
+mod token_estimator;
 
 /// Launch al.
 ///
@@ -121,6 +122,7 @@ async fn main() -> Result<()> {
         session::ExecutionEnvironment::start_session(provider, model_config, cwd, directory, metadata)?,
         cli::Rendererer,
         cfg.system_prompt().unwrap_or("You are a helpful assistant".to_string()),
+        cfg.context_size(),
     );
     cli::cli_input(runtime, cancel.clone()).await?;
     Ok(())
