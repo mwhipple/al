@@ -341,6 +341,11 @@ mod tests {
     use oi_kit_providers::conversation::token_usage::Usage;
     use std::fs;
     use uuid::Uuid;
+    use crate::runtime::{Effect, apply_effect};
+    use crate::token_estimator::CharacterTokenEstimator;
+    use oi_kit_agent::compaction::CompactionOperation;
+    use oi_kit_agent::operation::{Emitter, MachineEffect, Operation, OperationResult};
+    use tokio_util::sync::CancellationToken;
 
     fn sample_metadata() -> SessionMetadata {
         SessionMetadata::new(
@@ -509,5 +514,104 @@ mod tests {
             !exceeds_compaction_threshold(usize::MAX, None),
             "with no window allocated there is nothing to compare against"
         );
+    }
+    /// A context window small enough that the sample conversation is over the
+    /// compaction threshold.
+    const CONTEXT_LIMIT: usize = 100;
+
+    /// Route the effects an operation produced through the routing the machine
+    /// uses, including the identifier pass the machine makes before applying.
+    ///
+    /// Skipping the identifier pass would let the test exercise a path the
+    /// machine never takes, so it is reproduced here rather than omitted.
+    fn apply_operation_effects(session: &mut Session, result: OperationResult<Effect>) {
+        if let OperationResult::Applied(step) = result {
+            for mut effect in step.effects {
+                effect.ensure_message_ids();
+                apply_effect(session, &effect);
+            }
+        }
+    }
+
+    /// Drive the compaction operation the machine runs and confirm the summary
+    /// it produces is observable in the session log.
+    ///
+    /// This is the validation the ticket asks for: whether compaction ran is
+    /// readable from `sessions/<id>.jsonl` without new instrumentation. The
+    /// model is stubbed so no provider is reached, but the operation, the
+    /// estimator, the effect routing and the log are the production ones.
+    ///
+    /// In-band compaction is a two pass protocol. The first pass finds the
+    /// conversation over the threshold and asks for a summary; the reply the
+    /// model would have produced stands in for the inference step, and the
+    /// second pass harvests it and replaces the conversation.
+    #[tokio::test]
+    async fn compaction_driven_by_the_operation_is_observable_in_the_session_log() {
+        let (mut session, directory, path) = session_with_log(vec![
+            Message::user()
+                .with_text("first ".repeat(60))
+                .with_generated_id_if_missing(),
+            Message::assistant()
+                .with_text("second ".repeat(60))
+                .with_generated_id_if_missing(),
+            Message::user()
+                .with_text("third ".repeat(60))
+                .with_generated_id_if_missing(),
+        ]);
+
+        let operation = CompactionOperation::new(
+            Arc::new(StubModel),
+            Arc::new(CharacterTokenEstimator),
+            CONTEXT_LIMIT,
+            DEFAULT_COMPACTION_THRESHOLD,
+        );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter = Emitter::new(tx, CancellationToken::new());
+
+        let conversation = session
+            .conversation()
+            .expect("a session should carry a conversation")
+            .clone();
+        let requested = operation
+            .run(&session, &conversation, &emitter)
+            .await
+            .expect("the operation should run");
+        apply_operation_effects(&mut session, requested);
+        assert!(
+            session
+                .conversation()
+                .expect("a session should carry a conversation")
+                .len()
+                > 3,
+            "the first pass should append a request to the conversation"
+        );
+
+        // The reply the model produces in band, standing in for inference.
+        session.append_message(Message::assistant().with_text("a summary of the prior history"));
+
+        let conversation = session
+            .conversation()
+            .expect("a session should carry a conversation")
+            .clone();
+        let compacted = operation
+            .run(&session, &conversation, &emitter)
+            .await
+            .expect("the operation should run");
+        apply_operation_effects(&mut session, compacted);
+
+        let contents = fs::read_to_string(&path).expect("session log should be readable");
+        let records: Vec<Record> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("line should be a record"))
+            .collect();
+        assert!(
+            records.iter().any(|record| matches!(
+                record,
+                Record::Message { message } if message.is_compaction_summary()
+            )),
+            "the compaction summary should be observable in the session log"
+        );
+
+        fs::remove_dir_all(&directory).ok();
     }
 }

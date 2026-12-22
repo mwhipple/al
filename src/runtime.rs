@@ -238,48 +238,52 @@ impl<S: Sinker> EffectHandler<Session, Effect> for Runtime<S> {
 
         let session = self.exec.session();
         for effect in effects {
-            match effect {
-                Effect::Message(message) => {
-                    info!("Received message effect");
-                    session.lock().unwrap().append_message(message.clone());
-                },
-                Effect::Conversation(ConversationEffect::AppendMessage(message)) => {
-                    info!("Received append message effect");
-                    session.lock().unwrap().append_message(message.clone());
-                },
-                Effect::Conversation(ConversationEffect::ReplaceConversation(conversation)) => {
-                    info!("Received replace conversation effect");
-                    session.lock().unwrap().replace_conversation(conversation.clone());
-                },
-                Effect::Conversation(ConversationEffect::SetMessageVisibility {
-                    message_id,
-                    user_visible,
-                    agent_visible,
-                }) => {
-                    info!("Received set message visibility effect");
-                    session.lock().unwrap()
-                        .set_message_visibility(message_id, *user_visible, *agent_visible);
-                },
-                Effect::Conversation(ConversationEffect::SetMessageOperationNote {
-                    message_id,
-                    operation,
-                    key,
-                    value,
-                }) => {
-                    info!("Received set message operation note effect");
-                    session.lock().unwrap().set_message_operation_note(
-                        message_id,
-                        operation,
-                        key,
-                        value.clone(),
-                    );
-                },
-                _ => {
-                    info!("Received effect: {:?}", effect);
-                },
-            }
+            apply_effect(&mut session.lock().unwrap(), effect);
         }
         Ok(())
+    }
+}
+
+/// Apply a single `effect` to `session`.
+///
+/// This is separated from [EffectHandler::apply_effects] so that the compaction
+/// validation can drive the same routing the machine uses rather than a copy of
+/// it. A copy would be free to drift from the handler it claims to stand in for,
+/// which is the one thing a validation of this path must not do.
+pub(crate) fn apply_effect(session: &mut Session, effect: &Effect) {
+    match effect {
+        Effect::Message(message) => {
+            info!("Received message effect");
+            session.append_message(message.clone());
+        }
+        Effect::Conversation(ConversationEffect::AppendMessage(message)) => {
+            info!("Received append message effect");
+            session.append_message(message.clone());
+        }
+        Effect::Conversation(ConversationEffect::ReplaceConversation(conversation)) => {
+            info!("Received replace conversation effect");
+            session.replace_conversation(conversation.clone());
+        }
+        Effect::Conversation(ConversationEffect::SetMessageVisibility {
+            message_id,
+            user_visible,
+            agent_visible,
+        }) => {
+            info!("Received set message visibility effect");
+            session.set_message_visibility(message_id, *user_visible, *agent_visible);
+        }
+        Effect::Conversation(ConversationEffect::SetMessageOperationNote {
+            message_id,
+            operation,
+            key,
+            value,
+        }) => {
+            info!("Received set message operation note effect");
+            session.set_message_operation_note(message_id, operation, key, value.clone());
+        }
+        _ => {
+            info!("Received effect: {:?}", effect);
+        }
     }
 }
 
