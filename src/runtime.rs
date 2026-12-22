@@ -20,6 +20,7 @@ use oi_kit_agent::{
     tool::ToolOperation,
     unhandled_tool_calls::UnhandledToolCallsOperation,
 };
+use oi_kit_context_management::ProviderModel;
 use oi_kit_providers::{
     base::Provider,
     conversation::{
@@ -129,6 +130,12 @@ pub struct Runtime<S: Sinker> {
     request_context: Arc<RequestContext>,
     /// Store a strategy for producing an event sink.
     sinker: S,
+    /// Drive compaction through the provider and model used for inference.
+    ///
+    /// This is constructed from the [ExecutionEnvironment] rather than from a
+    /// provider or model configuration of its own, so compaction summarizes
+    /// against the same model that answers the conversation.
+    compaction_model: Arc<ProviderModel>,
 }
 impl<S: Sinker> Runtime<S> {
     /// Produce a runtime with the provided fields.
@@ -139,7 +146,8 @@ impl<S: Sinker> Runtime<S> {
           system_prompt: String,
     ) -> Self {
         let request_context = Arc::new(RequestContext { system_prompt });
-        Runtime { cancel, exec, sinker, request_context }
+        let compaction_model = Arc::new(ProviderModel::new(exec.provider(), exec.model_config()));
+        Runtime { cancel, exec, sinker, request_context, compaction_model }
     }
 
     /// Produce a snapshot of the contained Session.
