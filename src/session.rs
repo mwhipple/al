@@ -28,7 +28,7 @@ use crate::session_store::{NoopStore, Record, SessionLog, SessionMetadata, Sessi
 use anyhow::Result;
 use log::{debug, error, trace};
 use oi_kit_agent::machine::MachineSession;
-use oi_kit_context_management::CompactionOutput;
+use oi_kit_context_management::{CompactionOutput, DEFAULT_COMPACTION_THRESHOLD};
 use oi_kit_providers::{
     base::Provider,
     conversation::{
@@ -39,6 +39,7 @@ use oi_kit_providers::{
     model::ModelConfig,
 };
 use std::{
+    num::NonZero,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -143,6 +144,28 @@ impl CompactionOutput for SessionCompaction<'_> {
         // nowhere for this to land. Populating Record::Usage is out of scope.
         debug!("Compaction usage is not recorded in the session log");
     }
+}
+
+/// Decide whether a conversation has outgrown its allocated context window.
+///
+/// Compaction is selected when the tokens already in use exceed
+/// [DEFAULT_COMPACTION_THRESHOLD] of the window allocated for the run. Below
+/// that the conversation still fits, and summarizing would discard context
+/// that is still useful; above it the window is close enough that the next
+/// request is likely to overflow.
+///
+/// The comparison is strictly greater, matching the threshold comparison the
+/// compaction crate makes for itself, so a conversation sitting exactly on the
+/// threshold is not compacted.
+///
+/// A `None` window means no size was allocated for the run, so there is
+/// nothing to compare against and compaction is not selected.
+pub fn exceeds_compaction_threshold(tokens: usize, context_size: Option<NonZero<u32>>) -> bool {
+    context_size.is_some_and(|size| {
+        let fraction = tokens as f64 / size.get() as f64;
+        debug!("Context usage is {fraction:.2} of the allocated window");
+        fraction > DEFAULT_COMPACTION_THRESHOLD
+    })
 }
 
 /// Capture the execution environment.
@@ -373,5 +396,38 @@ mod tests {
         assert_eq!(summary.as_concat_text(), "a summary of the prior history");
 
         fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn compaction_is_skipped_below_the_threshold_and_selected_above_it() {
+        let window = NonZero::new(1000).expect("a test window should be non-zero");
+
+        assert!(
+            !exceeds_compaction_threshold(799, Some(window)),
+            "a conversation under the threshold still fits and should not be compacted"
+        );
+        assert!(
+            exceeds_compaction_threshold(801, Some(window)),
+            "a conversation over the threshold should be compacted"
+        );
+    }
+
+    #[test]
+    fn a_conversation_sitting_on_the_threshold_is_not_compacted() {
+        let window = NonZero::new(1000).expect("a test window should be non-zero");
+        let on_threshold = (1000.0 * DEFAULT_COMPACTION_THRESHOLD) as usize;
+
+        assert!(
+            !exceeds_compaction_threshold(on_threshold, Some(window)),
+            "the comparison is strictly greater, so reaching the threshold is not enough"
+        );
+    }
+
+    #[test]
+    fn compaction_is_not_selected_without_an_allocated_window() {
+        assert!(
+            !exceeds_compaction_threshold(usize::MAX, None),
+            "with no window allocated there is nothing to compare against"
+        );
     }
 }
