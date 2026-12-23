@@ -10,6 +10,22 @@
 //! threshold rather than treated as an exact figure, so the cost of being wrong
 //! is a decision firing slightly early or slightly late rather than incorrectly.
 //!
+//! A tokenizer would remove a systematic error rather than merely reduce it.
+//! The ratio assumed here is a single constant, but the real ratio varies with
+//! language, with script, and with the kind of content counted - prose, code,
+//! and JSON each tokenize differently. The error is therefore biased by what is
+//! being measured, not scattered around it.
+//!
+//! No tokenizer is used, for reasons that are properties of the current
+//! dependency graph rather than preferences. No crate in the graph implements
+//! [TokenEstimator]; the trait is only ever consumed as a trait object, so a
+//! tokenizer-backed estimator would have to be written here before any caller
+//! could use it. The `Provider` abstraction exposes no tokenization - the
+//! tokenization that does exist in this crate is a private inherent method on
+//! the llama.cpp generator, unreachable through `Arc<dyn Provider>`. And a
+//! tokenizer means a dependency and a model artifact, in service of a figure
+//! that is only ever compared against a threshold.
+//!
 //! Compaction is a prospective use of this module: it needs to know how large a
 //! conversation is relative to the window allocated for the run. That use is
 //! implemented elsewhere and references this module, so the direction is one
