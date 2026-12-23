@@ -2,9 +2,8 @@
 #
 # gh_dispatch - select the next issue to work on and the role that should do it.
 #
-# This replaces the model-driven recipes/gh_manager. The selection rules are
-# deterministic, so they do not need a model to apply them; the result is a
-# single tool call whose output can be handed to an agent.
+# Selection is deterministic, so the rules do not need a model to apply them;
+# the result is a single tool call whose output can be handed to an agent.
 
 set -euo pipefail
 
@@ -47,7 +46,7 @@ usage() {
 Usage: gh_dispatch --project OWNER/NUMBER [options]
 
 Select the issue that should be worked on next and print the role that should
-process it. This is the deterministic replacement for recipes/gh_manager.
+process it.
 
 The role is a logical identifier (planner, groomer, implementor), never a
 file path. Callers expand it as gh_rabbit/${role}.
@@ -333,9 +332,9 @@ select_highest_urgency() {
 }
 
 
-# Map a board status to the role that should process it. The recipe names the
-# conditions in order and only the first satisfied one applies, so this is a
-# lookup rather than a decision.
+# Map a board status to the role that should process it. The conditions are
+# listed in order and only the first satisfied one applies, so this is a lookup
+# rather than a decision.
 role_for_status() {
   case "$1" in
     "Changes requested")  printf 'fixer\n' ;;
@@ -418,7 +417,7 @@ main() {
   "$GRAPH" --repo "$REPO" > "$graph_file"
 
   # Condition 1 is evaluated first and short-circuits: once a status has been
-  # changed the run stops, exactly as the recipe specifies.
+  # changed the run stops.
   candidates="$(unblock_candidates "$graph_file")"
   if [ -n "$candidates" ]; then
     while IFS= read -r number; do
