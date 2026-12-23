@@ -61,6 +61,7 @@ mod cfg;
 mod cfg_serde;
 mod chatml;
 mod cli;
+mod compaction;
 mod hf;
 mod delegating_provider;
 mod forwarding_inference;
