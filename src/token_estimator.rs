@@ -1,14 +1,20 @@
-//! Estimate token counts for compaction without a tokenizer.
+//! Estimate token counts for text and conversations without a tokenizer.
 //!
-//! Compaction has to know how large a conversation is relative to the window
-//! allocated for the run. The only exact figure available - provider-reported
-//! usage - describes the *previous* request, so by the time a trigger runs the
-//! conversation has grown past it. Estimating locally keeps the trigger
+//! The responsibility of this module is estimation: turning text into an
+//! approximate token count. The only exact figure available elsewhere -
+//! provider-reported usage - describes the *previous* request, so it lags any
+//! conversation that has since grown. Estimating locally keeps a count
 //! independent of a request having been made.
 //!
-//! The estimate is deliberately coarse. It is only ever compared against a
-//! threshold, so the cost of being wrong is compaction firing slightly early or
-//! slightly late rather than incorrectly.
+//! The estimate is deliberately coarse. It is intended to be compared against a
+//! threshold rather than treated as an exact figure, so the cost of being wrong
+//! is a decision firing slightly early or slightly late rather than incorrectly.
+//!
+//! Compaction is a prospective use of this module: it needs to know how large a
+//! conversation is relative to the window allocated for the run. That use is
+//! implemented elsewhere and references this module, so the direction is one
+//! way - compaction relies on estimation, and estimation does not reference
+//! compaction.
 
 use async_trait::async_trait;
 use oi_kit_context_management::TokenEstimator;
