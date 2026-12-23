@@ -138,3 +138,35 @@ tool resolves:         field=PVTSSF_lAHOAA6cYM4BvPFdzhtQD0w option=f75ad846
 
 `gh_dispatch` is not migrated to this script; the equivalence is recorded here
 as the demonstration.
+
+### `crate_source_path`
+
+`crate_source_path` is not a GitHub script at all. It resolves a dependency
+crate's source directory in the local cargo registry, and is recorded here
+because it lives in this directory.
+
+A crate's source location is the registry index directory plus a
+`<crate>-<version>` name. The index directory is `index.crates.io-<hash>`, and
+the hash varies by machine and cargo version, so it is discovered from the local
+layout rather than hardcoded. Resolving the path is therefore mechanical, and
+doing it in model-space costs a `find` or `ls` probe per lookup.
+
+```console
+# the path of a crate's source directory
+scripts/crate_source_path oi-kit-agent
+
+# a specific version
+scripts/crate_source_path base64 0.22.1
+```
+
+`-` and `_` are treated as the same character, because cargo refers to a crate
+by either spelling and the registry holds both: `oi_kit_agent` and
+`oi-kit-agent` resolve to the same directory.
+
+The absolute path goes to stdout and diagnostics to stderr, so stdout can be
+captured directly. When several versions are present and no version is given,
+every matching path is printed and the ambiguity is stated on stderr; no version
+is chosen on the caller's behalf. A name with no match exits non-zero and names
+what was searched for, so the negative does not need confirming by re-probing.
+
+`CARGO_HOME` is honoured, falling back to `$HOME/.cargo`.

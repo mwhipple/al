@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+#
+# crate_source_path - resolve a dependency crate's registry source directory in
+# one call, so the caller does not have to probe the filesystem to find it.
+#
+# Where a crate's source lives is a machine constant (the registry index
+# directory) plus a deterministic naming convention (<crate>-<version>). Both
+# halves are derivable, so discovering the path is mechanical work that does not
+# need to happen in model-space. This script does it.
+#
+# The index directory is named index.crates.io-<hash>, and the hash varies by
+# machine and by cargo version, so it is discovered from the local layout rather
+# than hardcoded.
+
+set -euo pipefail
+
+# Expand a glob with no match to nothing, so the enumeration loops below simply
+# do not run rather than iterating once over an unexpanded pattern.
+shopt -s nullglob
+
+# Name this program in diagnostics and usage output.
+declare -r PROG="${0##*/}"
+
+# Hold the crate name to resolve. The first positional argument reassigns this.
+declare CRATE=""
+# Hold the version to require, or empty to accept whichever version the registry
+# holds. The second positional argument reassigns this.
+declare VERSION=""
+# Hold the crate half of the directory name most recently split by
+# split_crate_dir. That function reassigns this on success.
+declare SPLIT_CRATE=""
+# Hold the version half of the directory name most recently split by
+# split_crate_dir. That function reassigns this on success.
+declare SPLIT_VERSION=""
+# Hold the newline-terminated absolute paths of every directory that matched.
+# The resolution loop appends to this.
+declare MATCHES=""
+# Hold how many directories matched. The resolution loop increments this.
+declare COUNT=0
+
+usage() {
+  cat <<'USAGE'
+Usage: crate_source_path [options] CRATE [VERSION]
+
+Print the on-disk path of a dependency crate's source directory in the local
+cargo registry.
+
+The registry index directory is named index.crates.io-<hash>, and the hash
+varies by machine and by cargo version. It is discovered from the local layout,
+so the caller never has to spell it out or probe for it.
+
+Arguments:
+  CRATE        crate name to resolve. '-' and '_' are treated as the same
+               character, so oi_kit_agent and oi-kit-agent both resolve.
+  VERSION      require this exact version. When omitted, the version the
+               registry holds is used.
+
+Options:
+  -h, --help   show this message
+
+Output:
+  The absolute path of the crate's source directory on stdout, one per line.
+  Diagnostics go to stderr, so stdout can be captured directly.
+
+Exit status:
+  0  at least one match: the path, or every matching path when several
+     versions are present and VERSION was omitted
+  1  no match, or the registry could not be read
+
+When several versions of a crate are present and VERSION is omitted, every
+matching path is printed and the ambiguity is stated on stderr. No version is
+selected on the caller's behalf.
+USAGE
+}
+
+# Print the root of the local registry's extracted sources. CARGO_HOME is
+# honoured because that is where cargo itself puts the registry; it is unset on
+# a default install, so $HOME/.cargo is the fallback rather than the primary.
+registry_root() {
+  printf '%s\n' "${CARGO_HOME:-$HOME/.cargo}/registry/src"
+}
+
+# Fold '-' and '_' to a single spelling. Cargo refers to a crate by either
+# spelling and the registry holds both, so both sides of every comparison are
+# folded before they are compared.
+normalize_name() {
+  printf '%s\n' "${1//-/_}"
+}
+
+# Split a registry directory name into its crate and version halves, leaving
+# them in SPLIT_CRATE and SPLIT_VERSION.
+#
+# The convention is <crate>-<version>, but a crate name may itself contain '-',
+# so the name cannot simply be split at the first '-'. The split is instead the
+# first '-' whose remainder begins with a digit: a version always does and a
+# crate name segment never does, so that position is the only candidate.
+#
+# Returns non-zero when the name does not follow the convention.
+split_crate_dir() {
+  local rest="$1"
+  local head tail
+
+  SPLIT_CRATE=""
+  SPLIT_VERSION=""
+
+  while :; do
+    case "$rest" in
+      *-*) ;;
+      *) return 1 ;;
+    esac
+
+    head="${rest%%-*}"
+    tail="${rest#*-}"
+
+    case "$tail" in
+      [0-9]*)
+        if [ -z "$SPLIT_CRATE" ]; then
+          SPLIT_CRATE="$head"
+        else
+          SPLIT_CRATE="$SPLIT_CRATE-$head"
+        fi
+        SPLIT_VERSION="$tail"
+        return 0
+        ;;
+    esac
+
+    if [ -z "$SPLIT_CRATE" ]; then
+      SPLIT_CRATE="$head"
+    else
+      SPLIT_CRATE="$SPLIT_CRATE-$head"
+    fi
+    rest="$tail"
+  done
+}
+
+# Resolve CRATE and VERSION against the registry and report what was found.
+resolve() {
+  local root
+  root="$(registry_root)"
+
+  if [ ! -d "$root" ]; then
+    printf '%s: no such registry source directory: %s\n' "$PROG" "$root" >&2
+    return 1
+  fi
+
+  local want
+  want="$(normalize_name "$CRATE")"
+
+  local index_dir entry base norm_crate
+  for index_dir in "$root"/*/; do
+    for entry in "$index_dir"*/; do
+      base="${entry%/}"
+      base="${base##*/}"
+
+      split_crate_dir "$base" || continue
+
+      # Folded inline rather than through normalize_name: this runs once per
+      # registry directory, and a function call here would fork a subshell for
+      # each one.
+      norm_crate="${SPLIT_CRATE//-/_}"
+      [ "$norm_crate" = "$want" ] || continue
+
+      if [ -n "$VERSION" ] && [ "$SPLIT_VERSION" != "$VERSION" ]; then
+        continue
+      fi
+
+      MATCHES="${MATCHES}${entry%/}"$'\n'
+      COUNT=$((COUNT + 1))
+    done
+  done
+
+  if [ "$COUNT" -eq 0 ]; then
+    printf '%s: no source directory for %s' "$PROG" "$CRATE" >&2
+    if [ -n "$VERSION" ]; then
+      printf ' at version %s' "$VERSION" >&2
+    fi
+    printf '\n  searched: %s\n' "$root" >&2
+    return 1
+  fi
+
+  # Stated rather than resolved silently: picking one of several versions on the
+  # caller's behalf would hide which one a later read actually used.
+  if [ "$COUNT" -gt 1 ]; then
+    printf '%s: %s matched %s source directories; all are listed\n' \
+      "$PROG" "$CRATE" "$COUNT" >&2
+  fi
+
+  printf '%s' "$MATCHES"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      printf '%s: unknown option: %s\n' "$PROG" "$1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  usage >&2
+  exit 1
+fi
+
+CRATE="$1"
+if [ $# -eq 2 ]; then
+  VERSION="$2"
+fi
+
+resolve
