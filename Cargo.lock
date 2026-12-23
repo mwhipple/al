@@ -91,6 +91,7 @@ dependencies = [
  "llama-cpp-2",
  "log",
  "oi-kit-agent",
+ "oi-kit-context-management",
  "oi-kit-provider-types",
  "oi-kit-providers",
  "regex",

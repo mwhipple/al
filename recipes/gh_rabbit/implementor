@@ -1,6 +1,6 @@
 All commits should follow conventional commits standards and include a Co-Authored-By trailer with the value "Al <matt+al@mattwhipple.com>"
 
-- Retrieve a ticket with In progress status using the `gh` CLI
+- Work on the specified ticket.
   - The ticket should include a plan, if it does not change the ticekt status to Ready and stop all further work.
   - If any comments have been added to the ticket, address them
 - Select a source branch:
@@ -18,3 +18,5 @@ All commits should follow conventional commits standards and include a Co-Author
    - Open a PR if one is not already opened
    - Check the box for the relevant item in the plan within the ticket.
 - If the plan is completed and the criteria for the issue is considered satisfied, change the ticket status to In review
+
+If at any point progress is blocked by needing additional input, request that input and change the issue status to Blocked.
