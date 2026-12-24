@@ -84,16 +84,13 @@ JQ
 }
 
 # Hold the repository whose issues are enumerated as additional seeds, as
-# OWNER/REPO. Leave this empty to skip enumeration; --repo reassigns it.
-declare REPO=""
-# Hold the comma-separated states to enumerate and traverse. --states reassigns
+# OWNER/REPO. Leave this empty to skip enumeration; REPO reassigns it.
+declare REPO="${REPO:-}"
+# Hold the comma-separated states to enumerate and traverse. STATES reassigns
 # this.
-declare STATES="open,closed"
-# Hold the page size for GraphQL connections. --page-size reassigns this.
-declare PAGE_SIZE=100
-# Hold the seed issues to start traversal from, as OWNER/REPO#NUMBER. Accumulate
-# these from the positional SEED arguments.
-declare SEEDS=""
+declare STATES="${STATES:-open,closed}"
+# Hold the page size for GraphQL connections. PAGE_SIZE reassigns this.
+declare PAGE_SIZE="${PAGE_SIZE:-100}"
 # Hold the out-parameters of parse_issue_url: the owner, repository and number
 # of the issue URL it last matched. These are script-level variables that happen
 # to be assigned inside a function, and every successful call reassigns them, so
@@ -104,7 +101,7 @@ declare P_NUMBER=""
 
 usage() {
   cat <<'USAGE'
-Usage: gh_issue_graph [options] [SEED ...]
+Usage: REPO=... STATES=... PAGE_SIZE=... gh_issue_graph [SEED ...]
 
 Emit (from, to, type) triples describing relationships between GitHub issues.
 
@@ -112,12 +109,13 @@ A SEED is OWNER/REPO#NUMBER. Traversal starts at every seed and follows all
 relationships outward until no new issue is discovered, so the output covers the
 complete subgraph that each seed belongs to.
 
+Environment:
+  REPO        OWNER/REPO whose issues are also enumerated as seeds
+  STATES      states for the enumerated set: open, closed (default: open,closed)
+  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
+
 Options:
-  --repo OWNER/REPO   also enumerate every issue in OWNER/REPO as a seed
-  --states LIST       states for the enumerated set: open, closed
-                      (default: open,closed)
-  --page-size N       page size for GraphQL connections (1-100, default: 100)
-  -h, --help          show this message
+  -h, --help  show this message
 
 Output is TSV. The first three columns are the triple; the next two record the
 state of each endpoint and the last records the subgraph the row belongs to:
@@ -133,7 +131,7 @@ issue number and rows within one by issue number, because the API offers no
 order-by-number. Issues with no relationships are emitted as singleton
 components, with empty `to` and `type`.
 
---states selects the enumerated set only and never prunes edges. A closed issue
+STATES selects the enumerated set only and never prunes edges. A closed issue
 reached by traversal is kept with its state recorded, so filtering to open
 issues does not sever a chain that runs through a closed issue.
 
@@ -151,49 +149,22 @@ die() {
   exit 1
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --repo)
-      [ $# -ge 2 ] || die "--repo requires a value"
-      REPO="$2"
-      shift 2
-      ;;
-    --states)
-      [ $# -ge 2 ] || die "--states requires a value"
-      STATES="$2"
-      shift 2
-      ;;
-    --page-size)
-      [ $# -ge 2 ] || die "--page-size requires a value"
-      PAGE_SIZE="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    --)
-      shift
-      while [ $# -gt 0 ]; do
-        SEEDS="$SEEDS $1"
-        shift
-      done
-      ;;
-    -*)
-      die "unknown option: $1"
-      ;;
-    *)
-      SEEDS="$SEEDS $1"
-      shift
-      ;;
-  esac
-done
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+esac
+
+# Hold the seed issues to start traversal from, as OWNER/REPO#NUMBER, taken from
+# the positional SEED arguments.
+declare SEEDS="$*"
 
 case "$PAGE_SIZE" in
-  ''|*[!0-9]*) die "--page-size must be an integer: $PAGE_SIZE" ;;
+  ''|*[!0-9]*) die "PAGE_SIZE must be an integer: $PAGE_SIZE" ;;
 esac
 if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
-  die "--page-size must be between 1 and 100: $PAGE_SIZE"
+  die "PAGE_SIZE must be between 1 and 100: $PAGE_SIZE"
 fi
 
 # Hold the normalized states as bare GraphQL enum literals, which must not be
@@ -208,7 +179,7 @@ case "$NORM_STATES" in
   closed)      declare -r GRAPHQL_STATES='CLOSED' ;;
   open,closed) declare -r GRAPHQL_STATES='OPEN, CLOSED' ;;
   closed,open) declare -r GRAPHQL_STATES='CLOSED, OPEN' ;;
-  *) die "--states must list open and/or closed: $STATES" ;;
+  *) die "STATES must list open and/or closed: $STATES" ;;
 esac
 
 # Run one GraphQL operation. `gh` exits non-zero on a GraphQL error and prints
@@ -325,7 +296,7 @@ enumerate_repo() {
   done
 }
 
-# Explicit seeds are always traversed; --states applies to the enumerated set.
+# Explicit seeds are always traversed; STATES applies to the enumerated set.
 for seed in $SEEDS; do
   case "$seed" in
     *'#'*) ;;
@@ -346,13 +317,13 @@ done
 if [ -n "$REPO" ]; then
   case "$REPO" in
     */*) ;;
-    *) die "--repo must be OWNER/REPO: $REPO" ;;
+    *) die "REPO must be OWNER/REPO: $REPO" ;;
   esac
   # Enumerate into a file in the main shell rather than a process substitution.
   # A substitution runs in a subshell, so a failure there exits only the
   # subshell and the parent carries on with a partial or empty seed set, which
   # reports as a successful run with no edges.
-  # Assigned only when --repo is given, so `declare -r` is applied here rather
+  # Assigned only when REPO is given, so `declare -r` is applied here rather
   # than hoisted, which would make this assignment fail.
   declare -r ENUM_FILE="$WORK_DIR/enumerated"
   enumerate_repo "${REPO%%/*}" "${REPO##*/}" > "$ENUM_FILE"
@@ -367,12 +338,12 @@ if [ -n "$REPO" ]; then
 fi
 
 if [ ! -s "$WORKLIST" ]; then
-  die "no seeds to traverse; pass OWNER/REPO#NUMBER seeds or --repo OWNER/REPO"
+  die "no seeds to traverse; pass OWNER/REPO#NUMBER seeds or set REPO=OWNER/REPO"
 fi
 
 # Breadth-first traversal: expand every queued issue, queueing anything newly
 # discovered. Closed issues are expanded like any other, which is what keeps a
-# chain intact when --states would otherwise have excluded them.
+# chain intact when STATES would otherwise have excluded them.
 while :; do
   next=""
   while IFS= read -r key; do

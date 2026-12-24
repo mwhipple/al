@@ -23,10 +23,10 @@ for the output shape.
 scripts/gh_issue_sweep
 
 # every subgraph in a named repository
-scripts/gh_issue_sweep --repo OWNER/REPO
+REPO=OWNER/REPO scripts/gh_issue_sweep
 
 # only open issues in the enumerated set
-scripts/gh_issue_sweep --states open
+STATES=open scripts/gh_issue_sweep
 
 # the subgraph a single issue belongs to
 scripts/gh_issue_graph OWNER/REPO#NUMBER
@@ -75,7 +75,7 @@ it reports.
 
 ## Criteria filtering
 
-`--states` selects the enumerated set only and never prunes edges. A closed
+`STATES` selects the enumerated set only and never prunes edges. A closed
 issue reached by traversal is kept with its state recorded, so filtering to
 open issues does not sever a chain that runs through a closed issue.
 
@@ -104,13 +104,13 @@ the inline fragments, so callers pass names only.
 
 ```console
 # every field value the issue has, as field<TAB>value
-scripts/gh_project_field get --project 1 86
+PROJECT=1 scripts/gh_project_field get 86
 
 # set a single-select field by field name and option name
-scripts/gh_project_field set --project 1 --field Status --option In progress 86
+PROJECT=1 FIELD=Status OPTION='In progress' scripts/gh_project_field set 86
 ```
 
-`--project` is required and has no implicit default: an issue can appear on
+`PROJECT` is required and has no implicit default: an issue can appear on
 more than one board, and guessing a board is worse than failing. It takes
 `OWNER/NUMBER` or a bare `NUMBER` resolved against the repository owner.
 
@@ -124,7 +124,7 @@ re-groomed. That transition is expressible as a single invocation of this
 script:
 
 ```console
-scripts/gh_project_field set --project "$PROJECT" --field Status --option Backlog "$number"
+PROJECT="$PROJECT" FIELD=Status OPTION=Backlog scripts/gh_project_field set "$number"
 ```
 
 `gh_dispatch` reaches the same board state through two hardcoded ids,
