@@ -16,18 +16,18 @@ declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
 declare -r GRAPH="$HERE/gh_issue_graph"
 
 # Hold the repository to sweep, as OWNER/REPO. Leave this empty to resolve the
-# repository from the origin remote; --repo and that fallback reassign it.
-declare REPO=""
+# repository from the origin remote; REPO and that fallback reassign it.
+declare REPO="${REPO:-}"
 # Hold the comma-separated states for the enumerated set. Leave this empty for
-# the default; --states reassigns it.
-declare STATES=""
+# the default; STATES reassigns it.
+declare STATES="${STATES:-}"
 # Hold the page size for GraphQL connections. Leave this empty for the default;
-# --page-size reassigns it.
-declare PAGE_SIZE=""
+# PAGE_SIZE reassigns it.
+declare PAGE_SIZE="${PAGE_SIZE:-}"
 
 usage() {
   cat <<'USAGE'
-Usage: gh_issue_sweep [options]
+Usage: REPO=... STATES=... PAGE_SIZE=... gh_issue_sweep
 
 Emit every issue-relationship subgraph in a repository, including
 singletons, so the full graph is reachable without hand-writing GraphQL.
@@ -36,12 +36,13 @@ This wraps gh_issue_graph; the only added behaviour is resolving the
 repository from the origin remote. See gh_issue_graph --help for the
 output shape and the relationship types in scope.
 
+Environment:
+  REPO        repository to sweep (default: the origin remote)
+  STATES      states for the enumerated set: open, closed (default: open,closed)
+  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
+
 Options:
-  --repo OWNER/REPO   repository to sweep (default: the origin remote)
-  --states LIST       states for the enumerated set: open, closed
-                      (default: open,closed)
-  --page-size N       page size for GraphQL connections (1-100, default: 100)
-  -h, --help          show this message
+  -h, --help  show this message
 
 Requires: gh (authenticated) and jq.
 USAGE
@@ -57,7 +58,7 @@ die() {
 origin_repo() {
   local url path
   url="$(git config --get remote.origin.url 2>/dev/null)" || true
-  [ -n "$url" ] || die "could not read remote.origin.url; pass --repo OWNER/REPO"
+  [ -n "$url" ] || die "could not read remote.origin.url; set REPO=OWNER/REPO"
 
   case "$url" in
     *://*) path="${url#*://}"; path="${path#*/}" ;;
@@ -73,32 +74,14 @@ origin_repo() {
   printf '%s' "$path"
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --repo)
-      [ $# -ge 2 ] || die "--repo requires a value"
-      REPO="$2"
-      shift 2
-      ;;
-    --states)
-      [ $# -ge 2 ] || die "--states requires a value"
-      STATES="$2"
-      shift 2
-      ;;
-    --page-size)
-      [ $# -ge 2 ] || die "--page-size requires a value"
-      PAGE_SIZE="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      die "unknown option: $1"
-      ;;
-  esac
-done
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+esac
+
+[ $# -eq 0 ] || die "unexpected argument: $1"
 
 [ -x "$GRAPH" ] || die "gh_issue_graph not found or not executable: $GRAPH"
 
@@ -108,15 +91,12 @@ fi
 
 case "$REPO" in
   */*) ;;
-  *) die "--repo must be OWNER/REPO: $REPO" ;;
+  *) die "REPO must be OWNER/REPO: $REPO" ;;
 esac
 
-set -- --repo "$REPO"
-if [ -n "$STATES" ]; then
-  set -- "$@" --states "$STATES"
-fi
-if [ -n "$PAGE_SIZE" ]; then
-  set -- "$@" --page-size "$PAGE_SIZE"
-fi
+# Hand the configuration to the delegated script through the environment. Empty
+# values are harmless: gh_issue_graph applies its own defaults with ${VAR:-...},
+# which treats an empty value as unset.
+export REPO STATES PAGE_SIZE
 
-exec "$GRAPH" "$@"
+exec "$GRAPH"

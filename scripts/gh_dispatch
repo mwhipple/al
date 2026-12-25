@@ -15,20 +15,20 @@ declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
 declare -r GRAPH="$HERE/gh_issue_graph"
 
 # Hold the repository to dispatch from, as OWNER/REPO. Leave this empty to
-# resolve the repository from the origin remote; --repo and that fallback
+# resolve the repository from the origin remote; REPO and that fallback
 # reassign it.
-declare REPO=""
+declare REPO="${REPO:-}"
 # Hold the project to dispatch from, as OWNER/NUMBER or a bare NUMBER.
-# --project reassigns this; there is no implicit default.
-declare PROJECT=""
-# Hold the node id of the resolved project. Leave this empty until --project has
+# PROJECT reassigns this; there is no implicit default.
+declare PROJECT="${PROJECT:-}"
+# Hold the node id of the resolved project. Leave this empty until PROJECT has
 # been resolved against the repository owner.
 declare PROJECT_ID=""
 # Hold the title of the resolved project, for diagnostics. Leave this empty
-# until --project has been resolved.
+# until PROJECT has been resolved.
 declare PROJECT_TITLE=""
-# Hold the page size for GraphQL connections. --page-size reassigns this.
-declare PAGE_SIZE=100
+# Hold the page size for GraphQL connections. PAGE_SIZE reassigns this.
+declare PAGE_SIZE="${PAGE_SIZE:-100}"
 
 # Hold the board's Status single-select field and its Backlog option. The script
 # already assumes a Status field by name in items_query, so these ids express
@@ -43,7 +43,7 @@ declare -r EXIT_DISPATCHED=20
 
 usage() {
   cat <<'USAGE'
-Usage: gh_dispatch --project OWNER/NUMBER [options]
+Usage: PROJECT=OWNER/NUMBER gh_dispatch
 
 Select the issue that should be worked on next and print the role that should
 process it.
@@ -51,13 +51,15 @@ process it.
 The role is a logical identifier (planner, groomer, implementor), never a
 file path. Callers expand it as gh_rabbit/${role}.
 
+Environment:
+  PROJECT     project to dispatch from, as OWNER/NUMBER or a bare NUMBER
+              resolved against the repository owner. There is no implicit
+              default: guessing a board is worse than requiring it.
+  REPO        repository (default: the origin remote)
+  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
+
 Options:
-  --project REF       project to dispatch from, as OWNER/NUMBER or a bare
-                      NUMBER resolved against the repository owner. There is
-                      no implicit default: guessing a board is worse than
-                      requiring the flag.
-  --repo OWNER/REPO   repository (default: the origin remote)
-  -h, --help          show this message
+  -h, --help  show this message
 
 Exit codes:
   0   nothing to do
@@ -78,7 +80,7 @@ die() {
 origin_repo() {
   local url path
   url="$(git config --get remote.origin.url 2>/dev/null)" || true
-  [ -n "$url" ] || die "could not read remote.origin.url; pass --repo OWNER/REPO"
+  [ -n "$url" ] || die "could not read remote.origin.url; set REPO=OWNER/REPO"
 
   case "$url" in
     *://*) path="${url#*://}"; path="${path#*/}" ;;
@@ -146,10 +148,10 @@ resolve_project() {
     *)   owner="${REPO%%/*}"; number="$ref" ;;
   esac
   case "$owner" in
-    ''|*/*) die "--project owner must be a single login: $ref" ;;
+    ''|*/*) die "PROJECT owner must be a single login: $ref" ;;
   esac
   case "$number" in
-    ''|*[!0-9]*) die "--project number must be an integer: $ref" ;;
+    ''|*[!0-9]*) die "PROJECT number must be an integer: $ref" ;;
   esac
 
   id=""
@@ -366,34 +368,16 @@ dispatch_role() {
   return 0
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --project)
-      [ $# -ge 2 ] || die "--project requires a value"
-      PROJECT="$2"
-      shift 2
-      ;;
-    --repo)
-      [ $# -ge 2 ] || die "--repo requires a value"
-      REPO="$2"
-      shift 2
-      ;;
-    --page-size)
-      [ $# -ge 2 ] || die "--page-size requires a value"
-      PAGE_SIZE="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      die "unknown option: $1"
-      ;;
-  esac
-done
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+esac
 
-[ -n "$PROJECT" ] || die "--project is required"
+[ $# -eq 0 ] || die "unexpected argument: $1"
+
+[ -n "$PROJECT" ] || die "PROJECT is required"
 
 if [ -z "$REPO" ]; then
   REPO="$(origin_repo)"
@@ -401,7 +385,7 @@ fi
 
 case "$REPO" in
   */*) ;;
-  *) die "--repo must be OWNER/REPO: $REPO" ;;
+  *) die "REPO must be OWNER/REPO: $REPO" ;;
 esac
 
 main() {
@@ -414,7 +398,9 @@ main() {
   # shellcheck disable=SC2064
   trap "rm -f '$graph_file'" EXIT
 
-  "$GRAPH" --repo "$REPO" > "$graph_file"
+  # gh_issue_graph takes its configuration from the environment, so REPO is
+  # handed over on this one call rather than exported for the whole run.
+  REPO="$REPO" "$GRAPH" > "$graph_file"
 
   # Condition 1 is evaluated first and short-circuits: once a status has been
   # changed the run stops.
@@ -436,4 +422,4 @@ main() {
   exit "$EXIT_NOTHING"
 }
 
-main "$@"
+main

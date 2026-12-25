@@ -23,6 +23,9 @@ This includes any repeated patterns such as creating logic or needing to discove
 If the tools and supporting context would reduce resulting calls, that should be requested.
 This should be driven by repitition (the rule of three) and not be done for any one-off work.
 
+This may also include assessing any sessions that could may have been initiated to address dangling work
+and therefore could have been avoided entirely.
+
 Each session should identify an improvement that seems highly likely to provide benefit and create an issue with acceptance criteria so that it can be implemented.
 Any such identified improvement should result in an issue created in the `https://github.com/mwhipple/al` GitHub project so that it could be implemented,
 where the issue title should start with `k:`

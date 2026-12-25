@@ -15,29 +15,24 @@ set -euo pipefail
 declare -r PROG="${0##*/}"
 
 # Hold the repository the issue belongs to, as OWNER/REPO. Leave this empty to
-# resolve the repository from the origin remote; --repo and that fallback
+# resolve the repository from the origin remote; REPO and that fallback
 # reassign it.
-declare REPO=""
+declare REPO="${REPO:-}"
 # Hold the project to read and write, as OWNER/NUMBER or a bare NUMBER.
-# --project reassigns this; there is no implicit default.
-declare PROJECT=""
-# Hold the node id of the resolved project. Leave this empty until --project
+# PROJECT reassigns this; there is no implicit default.
+declare PROJECT="${PROJECT:-}"
+# Hold the node id of the resolved project. Leave this empty until PROJECT
 # has been resolved against the repository owner.
 declare PROJECT_ID=""
 # Hold the title of the resolved project, for diagnostics. Leave this empty
-# until --project has been resolved.
+# until PROJECT has been resolved.
 declare PROJECT_TITLE=""
-# Hold the page size for GraphQL connections. --page-size reassigns this.
-declare PAGE_SIZE=100
-# Hold the subcommand to run, get or set. The first positional argument
-# reassigns this and at most one is accepted.
-declare COMMAND=""
-# Hold the issue number to read or write. A positional argument reassigns this.
-declare ISSUE=""
-# Hold the name of the field to write. --field reassigns this.
-declare FIELD_NAME=""
-# Hold the name of the option to write. --option reassigns this.
-declare OPTION_NAME=""
+# Hold the page size for GraphQL connections. PAGE_SIZE reassigns this.
+declare PAGE_SIZE="${PAGE_SIZE:-100}"
+# Hold the name of the field to write. FIELD reassigns this.
+declare FIELD_NAME="${FIELD:-}"
+# Hold the name of the option to write. OPTION reassigns this.
+declare OPTION_NAME="${OPTION:-}"
 # Hold the id of the field resolved by resolve_field_id. Leave this empty until
 # the field name has been resolved; the set path reassigns it.
 declare FIELD_ID=""
@@ -51,8 +46,8 @@ declare FIELDS=""
 
 usage() {
   cat <<'USAGE'
-Usage: gh_project_field get  --project REF [options] ISSUE
-       gh_project_field set  --project REF --field NAME --option NAME [options] ISSUE
+Usage: PROJECT=... gh_project_field get ISSUE
+       PROJECT=... FIELD=... OPTION=... gh_project_field set ISSUE
 
 Read and write GitHub Project V2 field values on an issue by name.
 
@@ -65,18 +60,19 @@ Commands:
   get   print every field value the issue has, as field<TAB>value
   set   set a single-select field by field name and option name
 
-Options:
-  --project REF       project to read and write, as OWNER/NUMBER or a bare
-                      NUMBER resolved against the repository owner. There is
-                      no implicit default: guessing a board is worse than
-                      requiring the flag.
-  --repo OWNER/REPO   repository the issue belongs to (default: the origin remote)
-  --field NAME        field to write (required by set)
-  --option NAME       option to write (required by set)
-  --page-size N       page size for GraphQL connections (1-100, default: 100)
-  -h, --help          show this message
+Environment:
+  PROJECT     project to read and write, as OWNER/NUMBER or a bare NUMBER
+              resolved against the repository owner. There is no implicit
+              default: guessing a board is worse than requiring it.
+  REPO        repository the issue belongs to (default: the origin remote)
+  FIELD       field to write (required by set)
+  OPTION      option to write (required by set)
+  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
 
-An ISSUE is a bare issue number, resolved against --repo.
+Options:
+  -h, --help  show this message
+
+An ISSUE is a bare issue number, resolved against REPO.
 
 get renders the field types that carry a readable value: single select, text,
 number, date, iteration, label, milestone and repository. A field of any other
@@ -101,7 +97,7 @@ die() {
 origin_repo() {
   local url path
   url="$(git config --get remote.origin.url 2>/dev/null)" || true
-  [ -n "$url" ] || die "could not read remote.origin.url; pass --repo OWNER/REPO"
+  [ -n "$url" ] || die "could not read remote.origin.url; set REPO=OWNER/REPO"
 
   case "$url" in
     *://*) path="${url#*://}"; path="${path#*/}" ;;
@@ -141,10 +137,10 @@ resolve_project() {
     *)   owner="${REPO%%/*}"; number="$ref" ;;
   esac
   case "$owner" in
-    ''|*/*) die "--project owner must be a single login: $ref" ;;
+    ''|*/*) die "PROJECT owner must be a single login: $ref" ;;
   esac
   case "$number" in
-    ''|*[!0-9]*) die "--project number must be an integer: $ref" ;;
+    ''|*[!0-9]*) die "PROJECT number must be an integer: $ref" ;;
   esac
 
   id=""
@@ -444,62 +440,29 @@ GRAPHQL
     -F fieldId="$FIELD_ID" -F optionId="$OPTION_ID" > /dev/null
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    get|set)
-      [ -z "$COMMAND" ] || die "only one command is accepted, not $COMMAND and $1"
-      COMMAND="$1"
-      shift
-      ;;
-    --project)
-      [ $# -ge 2 ] || die "--project requires a value"
-      PROJECT="$2"
-      shift 2
-      ;;
-    --repo)
-      [ $# -ge 2 ] || die "--repo requires a value"
-      REPO="$2"
-      shift 2
-      ;;
-    --field)
-      [ $# -ge 2 ] || die "--field requires a value"
-      FIELD_NAME="$2"
-      shift 2
-      ;;
-    --option)
-      [ $# -ge 2 ] || die "--option requires a value"
-      OPTION_NAME="$2"
-      shift 2
-      ;;
-    --page-size)
-      [ $# -ge 2 ] || die "--page-size requires a value"
-      PAGE_SIZE="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    -*)
-      die "unknown option: $1"
-      ;;
-    *)
-      [ -z "$ISSUE" ] || die "unexpected argument: $1"
-      ISSUE="$1"
-      shift
-      ;;
-  esac
-done
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+esac
+
+# Hold the subcommand to run, get or set, and the issue number to read or
+# write, from the positional arguments. A third argument is rejected rather
+# than ignored, so a stray flag cannot be silently dropped.
+declare COMMAND="${1:-}"
+declare ISSUE="${2:-}"
+[ $# -le 2 ] || die "unexpected argument: ${3}"
 
 case "$PAGE_SIZE" in
-  ''|*[!0-9]*) die "--page-size must be an integer: $PAGE_SIZE" ;;
+  ''|*[!0-9]*) die "PAGE_SIZE must be an integer: $PAGE_SIZE" ;;
 esac
 if [ "$PAGE_SIZE" -lt 1 ] || [ "$PAGE_SIZE" -gt 100 ]; then
-  die "--page-size must be between 1 and 100: $PAGE_SIZE"
+  die "PAGE_SIZE must be between 1 and 100: $PAGE_SIZE"
 fi
 
 [ -n "$COMMAND" ] || { usage >&2; exit 1; }
-[ -n "$PROJECT" ] || die "--project is required"
+[ -n "$PROJECT" ] || die "PROJECT is required"
 [ -n "$ISSUE" ] || die "an issue number is required"
 case "$ISSUE" in
   ''|*[!0-9]*) die "issue must be a number: $ISSUE" ;;
@@ -507,12 +470,12 @@ esac
 
 case "$COMMAND" in
   get)
-    [ -z "$FIELD_NAME" ] || die "--field applies to set, not get"
-    [ -z "$OPTION_NAME" ] || die "--option applies to set, not get"
+    [ -z "$FIELD_NAME" ] || die "FIELD applies to set, not get"
+    [ -z "$OPTION_NAME" ] || die "OPTION applies to set, not get"
     ;;
   set)
-    [ -n "$FIELD_NAME" ] || die "set requires --field"
-    [ -n "$OPTION_NAME" ] || die "set requires --option"
+    [ -n "$FIELD_NAME" ] || die "set requires FIELD"
+    [ -n "$OPTION_NAME" ] || die "set requires OPTION"
     ;;
 esac
 
@@ -522,7 +485,7 @@ fi
 
 case "$REPO" in
   */*) ;;
-  *) die "--repo must be OWNER/REPO: $REPO" ;;
+  *) die "REPO must be OWNER/REPO: $REPO" ;;
 esac
 
 main() {
@@ -545,4 +508,4 @@ main() {
   esac
 }
 
-main "$@"
+main
