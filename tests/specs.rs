@@ -6,6 +6,8 @@
 
 mod steps;
 
+use std::path::PathBuf;
+
 use oi_kit_providers::conversation::message::Message;
 
 /// Carry the state a scenario builds up between its steps.
@@ -16,10 +18,13 @@ struct World {
     messages: Vec<Message>,
     chat_estimate_without_system: Option<usize>,
     chat_estimate_with_system: Option<usize>,
-    script: Option<ScriptOutcome>,
+    /// The `CARGO_HOME` a scenario has arranged for a script under specification.
+    cargo_home: Option<PathBuf>,
+    /// Every script invocation a scenario has made, in the order they were made.
+    scripts: Vec<ScriptOutcome>,
 }
 
-/// The result of the most recent invocation of a script under specification.
+/// The result of one invocation of a script under specification.
 #[derive(Debug)]
 struct ScriptOutcome {
     stdout: String,
