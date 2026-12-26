@@ -22,17 +22,8 @@ use oi_kit_provider_types::{
 use rmcp::model::Role;
 use sha2::{Digest, Sha256};
 
-/// This namespace holds every operation note this operation records.
+/// This is the name of this operation.
 const OPERATION: &str = "duplicate_assistant_message";
-
-/// This key records that a nudge has been issued.
-const NUDGED: &str = "nudged";
-
-/// This is how many nudges one conversation may accumulate before the guard
-/// stops emitting them. It mirrors the retry ceiling in oi-kit-agent's
-/// empty-response operation: nudging on every turn while the repetition
-/// persists is noise rather than guidance.
-const MAX_NUDGES: usize = 3;
 
 /// This operation detects repeated assistant messages and nudges the agent
 /// away from them.
@@ -93,20 +84,6 @@ fn repeated_assistant_text(messages: &[Message], window: usize) -> Option<String
     first_repetition(&pairs).map(str::to_owned)
 }
 
-/// Count how many nudges this operation has already emitted into the
-/// conversation.
-fn nudges_emitted(messages: &[Message]) -> usize {
-    messages
-        .iter()
-        .filter(|message| {
-            message.role == Role::User
-                && !message.is_user_visible()
-                && !message.is_tool_response()
-                && message.metadata.operation_note(OPERATION, NUDGED).is_some()
-        })
-        .count()
-}
-
 #[async_trait]
 impl<S, E> Operation<S, E> for DuplicateAssistantMessageOperation
 where
@@ -127,13 +104,7 @@ where
         if repeated_assistant_text(messages, self.window).is_none() {
             return not_applicable();
         }
-        if nudges_emitted(messages) >= MAX_NUDGES {
-            return not_applicable();
-        }
-        let mut nudge = Message::user().with_text(self.nudge.clone()).agent_only();
-        nudge
-            .metadata
-            .set_operation_note(OPERATION, NUDGED, serde_json::json!(true));
+        let nudge = Message::user().with_text(self.nudge.clone()).agent_only();
         applied([nudge.into()])
     }
 }
@@ -264,35 +235,6 @@ mod tests {
                 OperationResult::NotApplicable
             ),
             "a repetition outside the window should not be reported"
-        );
-
-        fs::remove_dir_all(&directory).ok();
-    }
-
-    #[tokio::test]
-    async fn nudges_stop_once_the_ceiling_is_reached() {
-        let (mut session, directory, _path) = session_with_log(vec![
-            user("please help me"),
-            assistant("I cannot do that."),
-            assistant("I cannot do that."),
-        ]);
-        let operation = DuplicateAssistantMessageOperation::new(8, NUDGE);
-
-        for attempt in 1..=MAX_NUDGES {
-            let result = run_once(&operation, &session).await;
-            assert!(
-                matches!(result, OperationResult::Applied(_)),
-                "attempt {attempt} should be reported"
-            );
-            apply_operation_effects(&mut session, result);
-        }
-
-        assert!(
-            matches!(
-                run_once(&operation, &session).await,
-                OperationResult::NotApplicable
-            ),
-            "the guard should stop nudging once the ceiling is reached"
         );
 
         fs::remove_dir_all(&directory).ok();
