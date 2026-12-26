@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+#
+# spec_can_fail - demonstrate that the specifications can fail.
+#
+# A specification that cannot fail is not verification: it would report success
+# whatever the code did. This applies a known violation to the code under
+# specification, runs the suite, and asserts that the suite reports failure.
+#
+# The working tree is restored on every exit path - normal, error, or signal -
+# and the restoration is checked rather than assumed.
+
+set -euo pipefail
+
+# Name this program in diagnostics.
+declare -r PROG="${0##*/}"
+
+# The code under specification the violation is applied to.
+declare -r TARGET="scripts/crate_source_path"
+
+# The fold that makes the two spellings cargo uses for a crate name
+# interchangeable. Without it a hyphenated name no longer resolves, so the
+# scenarios that resolve one must fail.
+declare -r FOLDED='${1//-/_}'
+declare -r UNFOLDED='$1'
+
+# The rewritten target, while it exists. Tracked so the trap can remove it if
+# the check is interrupted between writing it and moving it into place.
+declare TMP=""
+# Whether the target currently carries the violation.
+declare VIOLATION_APPLIED=0
+
+# Put the target back the way it was, and remove any rewritten copy left behind.
+#
+# Registered as a trap so it runs on every exit path rather than only on the
+# one that reaches the end of the check.
+restore() {
+  if [ -n "$TMP" ] && [ -e "$TMP" ]; then
+    rm -f "$TMP"
+  fi
+
+  if [ "$VIOLATION_APPLIED" -eq 1 ]; then
+    git restore --source=HEAD -- "$TARGET"
+    VIOLATION_APPLIED=0
+  fi
+}
+trap restore EXIT
+
+# Refuse to run against a target that already differs from HEAD. The restore
+# would then discard someone else's work rather than this check's.
+require_untouched() {
+  if ! git diff --quiet HEAD -- "$TARGET"; then
+    printf '%s: %s differs from HEAD; refusing to apply a violation that could not be restored\n' \
+      "$PROG" "$TARGET" >&2
+    exit 1
+  fi
+}
+
+# Rewrite the target so the fold is gone.
+apply_violation() {
+  TMP="${TARGET}.violated"
+
+  # The mode is carried across explicitly. A rewritten copy would otherwise
+  # arrive without the execute bit, and the suite would then fail on a
+  # permission error rather than on the behaviour under specification - a
+  # failure that proves nothing about the specification.
+  local mode
+  mode="$(stat -f '%Lp' "$TARGET" 2>/dev/null || stat -c '%a' "$TARGET")"
+
+  sed "s|$FOLDED|$UNFOLDED|" "$TARGET" > "$TMP"
+  chmod "$mode" "$TMP"
+
+  # A substitution that matched nothing would leave the code unviolated. The
+  # suite would then pass and the check would report a specification that
+  # cannot fail, which is the opposite of the truth.
+  if cmp -s "$TARGET" "$TMP"; then
+    printf '%s: the violation did not apply to %s\n' "$PROG" "$TARGET" >&2
+    exit 1
+  fi
+
+  mv "$TMP" "$TARGET"
+  TMP=""
+  VIOLATION_APPLIED=1
+}
+
+# The suite must report failure while the violation is in place.
+assert_suite_fails() {
+  if cargo test --offline --test specs; then
+    printf '%s: the suite passed with the violation applied; the specification did not catch it\n' \
+      "$PROG" >&2
+    exit 1
+  fi
+}
+
+# The target must be back the way it was. Checked rather than assumed, because
+# a check that leaves the tree violated is worse than one that never ran.
+assert_tree_unchanged() {
+  if ! git diff --quiet HEAD -- "$TARGET"; then
+    printf '%s: %s was not restored\n' "$PROG" "$TARGET" >&2
+    exit 1
+  fi
+}
+
+require_untouched
+apply_violation
+assert_suite_fails
+restore
+assert_tree_unchanged
+
+printf '%s: the suite failed on the violation and the tree is unchanged\n' "$PROG"
