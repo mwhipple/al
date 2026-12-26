@@ -15,9 +15,10 @@ use async_trait::async_trait;
 use oi_kit_agent::operation::{
     Emitter, Operation, OperationResult, applied, messages_since_kickoff, not_applicable,
 };
-use oi_kit_provider_types::conversation::Conversation;
-use oi_kit_provider_types::conversation::message::Message;
-use oi_kit_provider_types::maybe_send::{MaybeSend, MaybeSync};
+use oi_kit_provider_types::{
+    conversation::{Conversation, message::Message},
+    maybe_send::{MaybeSend, MaybeSync},
+};
 use rmcp::model::Role;
 use sha2::{Digest, Sha256};
 
