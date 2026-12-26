@@ -26,7 +26,7 @@
 //! assert_eq!(config.model_info().repo, "model-repo");
 //! assert_eq!(config.model_info().file, "model.gguf");
 //! assert_eq!(config.context_size().unwrap().get(), 4096);
-//! assert_eq!(config.system_prompt().unwrap(), "You are a helpful assistant.");
+//! assert_eq!(config.system_prompt().unwrap(), "You are not a helpful assistant.");
 //! ```
 
 use anyhow::{anyhow, Result};

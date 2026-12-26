@@ -56,24 +56,11 @@ use oi_kit_providers::{base::Provider, model::ModelConfig};
 use std::env;
 use tokio_util::sync::CancellationToken;
 
-mod al_inference_runner;
-mod cfg;
-mod cfg_serde;
-mod chatml;
-mod cli;
-mod compaction;
-mod hf;
-mod delegating_provider;
-mod forwarding_inference;
-mod llama_cpp_generator;
-mod llama_template;
-mod preconditions;
-mod recoverability;
-mod runtime;
-mod session;
-mod session_store;
-mod shell;
-mod token_estimator;
+use al::{
+    cfg, chatml, cli, delegating_provider, llama_cpp_generator, llama_template, preconditions, runtime,
+    session, session_store,
+};
+
 
 /// Launch al.
 ///
