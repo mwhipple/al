@@ -22,19 +22,20 @@ use oi_kit_provider_types::{
 use rmcp::model::Role;
 use sha2::{Digest, Sha256};
 
-/// Operation note namespace for everything this operation records.
+/// This namespace holds every operation note this operation records.
 const OPERATION: &str = "duplicate_assistant_message";
 
-/// Operation note key recording that a nudge has been issued.
+/// This key records that a nudge has been issued.
 const NUDGED: &str = "nudged";
 
-/// How many nudges one conversation may accumulate before the guard stops
-/// emitting them. Mirrors the retry ceiling in oi-kit-agent's empty-response
-/// operation: nudging on every turn while the repetition persists is noise
-/// rather than guidance.
+/// This is how many nudges one conversation may accumulate before the guard
+/// stops emitting them. It mirrors the retry ceiling in oi-kit-agent's
+/// empty-response operation: nudging on every turn while the repetition
+/// persists is noise rather than guidance.
 const MAX_NUDGES: usize = 3;
 
-/// Detects repeated assistant messages and nudges the agent away from them.
+/// This operation detects repeated assistant messages and nudges the agent
+/// away from them.
 pub struct DuplicateAssistantMessageOperation {
     window: usize,
     nudge: String,
@@ -51,15 +52,15 @@ impl DuplicateAssistantMessageOperation {
     }
 }
 
-/// Streaming SHA-256 over the message text.
+/// Digest the message text with streaming SHA-256.
 fn digest(text: &str) -> Vec<u8> {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     hasher.finalize().to_vec()
 }
 
-/// The text of the first entry whose digest and text both repeat an earlier
-/// entry. The digest is only a candidate: a collision is confirmed by
+/// Return the text of the first entry whose digest and text both repeat an
+/// earlier entry. The digest is only a candidate: a collision is confirmed by
 /// comparing the text, so only exact repetitions are reported.
 fn first_repetition<'a>(entries: &[(&[u8], &'a str)]) -> Option<&'a str> {
     for (index, (digest, text)) in entries.iter().enumerate() {
@@ -73,8 +74,8 @@ fn first_repetition<'a>(entries: &[(&[u8], &'a str)]) -> Option<&'a str> {
     None
 }
 
-/// The text of the first assistant message in the trailing window that exactly
-/// repeats an earlier assistant message within that same window.
+/// Return the text of the first assistant message in the trailing window that
+/// exactly repeats an earlier assistant message within that same window.
 fn repeated_assistant_text(messages: &[Message], window: usize) -> Option<String> {
     let start = messages.len().saturating_sub(window);
     let entries: Vec<(Vec<u8>, String)> = messages[start..]
@@ -92,7 +93,8 @@ fn repeated_assistant_text(messages: &[Message], window: usize) -> Option<String
     first_repetition(&pairs).map(str::to_owned)
 }
 
-/// How many nudges this operation has already emitted into the conversation.
+/// Count how many nudges this operation has already emitted into the
+/// conversation.
 fn nudges_emitted(messages: &[Message]) -> usize {
     messages
         .iter()
