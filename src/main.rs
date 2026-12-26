@@ -67,6 +67,7 @@ mod delegating_provider;
 mod forwarding_inference;
 mod llama_cpp_generator;
 mod llama_template;
+mod preconditions;
 mod recoverability;
 mod runtime;
 mod session;
@@ -118,11 +119,21 @@ async fn main() -> Result<()> {
         cfg.system_prompt(),
     )?;
 
+    // The execution preconditions are computed here rather than discovered by
+    // the session, so they cost no model turn and need no probing.
+    let system_prompt = cfg
+        .system_prompt()
+        .unwrap_or_else(|| "You are a helpful assistant".to_string());
+    let system_prompt = format!(
+        "{system_prompt}\n\n{}",
+        preconditions::render(&preconditions::collect_from_environment())
+    );
+
     let runtime = runtime::Runtime::create(
         cancel.clone(),
         session::ExecutionEnvironment::start_session(provider, model_config, cwd, directory, metadata)?,
         cli::Rendererer,
-        cfg.system_prompt().unwrap_or("You are a helpful assistant".to_string()),
+        system_prompt,
         cfg.context_size(),
     );
     cli::cli_input(runtime, cancel.clone()).await?;
