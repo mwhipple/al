@@ -14,25 +14,26 @@ set -euo pipefail
 # Name this program in diagnostics.
 declare -r PROG="${0##*/}"
 
-# The code under specification the violation is applied to.
+# Hold the code under specification that the violation is applied to.
 declare -r TARGET="scripts/crate_source_path"
 
-# The fold that makes the two spellings cargo uses for a crate name
+# Hold the fold that makes the two spellings cargo uses for a crate name
 # interchangeable. Without it a hyphenated name no longer resolves, so the
 # scenarios that resolve one must fail.
 declare -r FOLDED='${1//-/_}'
 declare -r UNFOLDED='$1'
 
-# The rewritten target, while it exists. Tracked so the trap can remove it if
-# the check is interrupted between writing it and moving it into place.
+# Hold the rewritten target, while it exists. It is tracked so the trap can
+# remove it if the check is interrupted between writing it and moving it into
+# place.
 declare TMP=""
-# Whether the target currently carries the violation.
+# Hold a flag recording whether the target currently carries the violation.
 declare VIOLATION_APPLIED=0
 
 # Put the target back the way it was, and remove any rewritten copy left behind.
 #
-# Registered as a trap so it runs on every exit path rather than only on the
-# one that reaches the end of the check.
+# It is registered as a trap so it runs on every exit path rather than only on
+# the one that reaches the end of the check.
 restore() {
   if [ -n "$TMP" ] && [ -e "$TMP" ]; then
     rm -f "$TMP"
@@ -91,8 +92,9 @@ assert_suite_fails() {
   fi
 }
 
-# The target must be back the way it was. Checked rather than assumed, because
-# a check that leaves the tree violated is worse than one that never ran.
+# The target must be back the way it was. This is checked rather than assumed,
+# because a check that leaves the tree violated is worse than one that never
+# ran.
 assert_tree_unchanged() {
   if ! git diff --quiet HEAD -- "$TARGET"; then
     printf '%s: %s was not restored\n' "$PROG" "$TARGET" >&2
