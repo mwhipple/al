@@ -96,7 +96,7 @@ enum ErrorAction {
 /// that [Recoverability] stays indifferent to specific error kinds and the
 /// full policy is present during construction.
 fn instance_recoverability() -> Recoverability {
-    Recoverability::new(|kind| !matches!(kind, MessageErrorKind::ContextLengthExceeded))
+    Box::new(|kind| !matches!(kind, MessageErrorKind::ContextLengthExceeded))
 }
 
 /// Decide what to do after `kind` was observed as a trailing error.
@@ -104,10 +104,10 @@ fn instance_recoverability() -> Recoverability {
 /// The classification comes entirely from `recoverability`, so no error kind
 /// is special-cased here and the behavior can be adjusted programmatically.
 fn error_action(kind: &MessageErrorKind, recoverability: &Recoverability) -> ErrorAction {
-    if recoverability.is_unrecoverable(kind) {
-        ErrorAction::EndRun
-    } else {
+    if recoverability(kind) {
         ErrorAction::Continue
+    } else {
+        ErrorAction::EndRun
     }
 }
 
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_supplied_predicate_can_make_the_overflow_recoverable() {
-        let recoverability = Recoverability::new(|_| true);
+        let recoverability: Recoverability = Box::new(|_| true);
         assert_eq!(
             error_action(&MessageErrorKind::ContextLengthExceeded, &recoverability),
             ErrorAction::Continue,
