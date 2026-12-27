@@ -57,10 +57,11 @@ use std::env;
 use tokio_util::sync::CancellationToken;
 
 use al::{
-    cfg, chatml, cli, delegating_provider, llama_cpp_generator, llama_template, preconditions, runtime,
+    cfg, chatml, cli, delegating_provider, llama_cpp_generator, llama_template,
+    loop_guard,
+    preconditions, runtime,
     session, session_store,
 };
-
 
 /// Launch al.
 ///

@@ -16,6 +16,7 @@ pub mod forwarding_inference;
 pub mod hf;
 pub mod llama_cpp_generator;
 pub mod llama_template;
+pub mod loop_guard;
 pub mod preconditions;
 pub mod recoverability;
 pub mod runtime;
