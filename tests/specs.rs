@@ -22,14 +22,42 @@ struct World {
     cargo_home: Option<PathBuf>,
     /// Every script invocation a scenario has made, in the order they were made.
     scripts: Vec<ScriptOutcome>,
+    /// The board a scenario has arranged for the dispatcher under specification.
+    gh_dispatch: Option<GhDispatch>,
 }
 
 /// The result of one invocation of a script under specification.
+///
+/// The exit status is recorded alongside the streams because for some scripts it
+/// is part of what they report, not merely an indication that they failed.
 #[derive(Debug)]
 struct ScriptOutcome {
     stdout: String,
     stderr: String,
     success: bool,
+    exit_code: i32,
+}
+
+/// A board served by a stub of the GitHub API, for the dispatcher under
+/// specification.
+///
+/// A scenario describes the board it cares about in these terms; the encoding
+/// the stub reads is kept inside the step definitions so that the gherkin states
+/// the board rather than the format it happens to be served in.
+#[derive(Debug, Default)]
+struct GhDispatch {
+    /// The directory holding the fixtures for this scenario.
+    dir: PathBuf,
+    /// One row per issue on the board: number, status, urgency.
+    board: Vec<(u32, String, String)>,
+    /// Dependency edges, in the column layout the graph producer emits.
+    edges: Vec<String>,
+    /// The number of the project the board belongs to.
+    project_number: u32,
+    /// Whether the project is owned by a user or by an organization.
+    owner_kind: String,
+    /// The id the stub reports for the project.
+    project_id: String,
 }
 
 #[tokio::main]
