@@ -11,8 +11,10 @@ set -euo pipefail
 declare -r PROG="${0##*/}"
 # Hold the absolute path of the directory containing this script.
 declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
-# Hold the path of the gh_issue_graph script used for GraphQL queries.
-declare -r GRAPH="$HERE/gh_issue_graph"
+# Hold the path of the gh_issue_graph script used for GraphQL queries. This is
+# overridable so that a specification can substitute an implementation without
+# having to copy this script into a fixture directory to redirect it.
+declare -r GRAPH="${GH_DISPATCH_GRAPH:-$HERE/gh_issue_graph}"
 
 # Hold the repository to dispatch from, as OWNER/REPO. Leave this empty to
 # resolve the repository from the origin remote; REPO and that fallback
@@ -57,6 +59,9 @@ Environment:
               default: guessing a board is worse than requiring it.
   REPO        repository (default: the origin remote)
   PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
+  GH_DISPATCH_GRAPH
+              path to the gh_issue_graph script (default: the one beside this
+              script). Overridable so that a specification can substitute it.
 
 Options:
   -h, --help  show this message
