@@ -1,0 +1,2 @@
+DO NOT read any of the files in the recipes directory. The information in these files will be injected into the initial prompt.
+Reading this files may lead to the context getting polluted by irrelevant guidance.

@@ -37,7 +37,10 @@ cucumber = "0.23"
 
 [[test]]
 name = "specs"
-harness = false
+harness = false  # Cucumber drives execution and reports per scenario
 
 [workspace]
 members = ["al_cfg_serde"]
+
+[dev-dependencies]
+cucumber = "0.23.0"
