@@ -2,9 +2,12 @@
 //!
 //! A looping assistant re-emits the same text turn after turn. This operation
 //! inspects the trailing window of the conversation, digests each assistant
-//! message, and reports the first exact repetition it finds. When it reports
-//! one it emits a configured nudge, giving the agent a chance to break out of
-//! the repetition.
+//! message, and reports a repetition only when the most recent assistant
+//! message exactly repeats an earlier one. A repetition that a later, distinct
+//! message has already superseded carries no clear implication that the agent
+//! is looping, so it is not reported. When a repetition is reported the
+//! operation emits a configured nudge, giving the agent a chance to break out
+//! of it.
 //!
 //! The window and the nudge text are constructor parameters. There is
 //! deliberately no configuration-file, CLI, TOML or YAML surface for them,
@@ -50,23 +53,23 @@ fn digest(text: &str) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-/// Return the text of the first entry whose digest and text both repeat an
-/// earlier entry. The digest is only a candidate: a collision is confirmed by
-/// comparing the text, so only exact repetitions are reported.
-fn first_repetition<'a>(entries: &[(&[u8], &'a str)]) -> Option<&'a str> {
-    for (index, (digest, text)) in entries.iter().enumerate() {
-        let repeats = entries[..index]
-            .iter()
-            .any(|(seen_digest, seen_text)| seen_digest == digest && seen_text == text);
-        if repeats {
-            return Some(text);
-        }
-    }
-    None
+/// Return the text of the last entry when its digest and text both repeat an
+/// earlier entry. Only the trailing entry is considered, because a repetition
+/// that a later, distinct message has superseded carries no clear implication
+/// that the agent is looping. The digest is only a candidate: a collision is
+/// confirmed by comparing the text, so only exact repetitions are reported.
+fn trailing_repetition<'a>(entries: &[(&[u8], &'a str)]) -> Option<&'a str> {
+    let (last, earlier) = entries.split_last()?;
+    let (last_digest, last_text) = *last;
+    let repeats = earlier
+        .iter()
+        .any(|(seen_digest, seen_text)| *seen_digest == last_digest && *seen_text == last_text);
+    repeats.then_some(last_text)
 }
 
-/// Return the text of the first assistant message in the trailing window that
-/// exactly repeats an earlier assistant message within that same window.
+/// Return the text of the most recent assistant message in the trailing window
+/// when it exactly repeats an earlier assistant message within that same
+/// window.
 fn repeated_assistant_text(messages: &[Message], window: usize) -> Option<String> {
     let start = messages.len().saturating_sub(window);
     let entries: Vec<(Vec<u8>, String)> = messages[start..]
@@ -81,7 +84,7 @@ fn repeated_assistant_text(messages: &[Message], window: usize) -> Option<String
         .iter()
         .map(|(digest, text)| (digest.as_slice(), text.as_str()))
         .collect();
-    first_repetition(&pairs).map(str::to_owned)
+    trailing_repetition(&pairs).map(str::to_owned)
 }
 
 #[async_trait]
@@ -217,6 +220,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_repetition_superseded_by_a_distinct_message_is_not_reported() {
+        let (session, directory, _path) = session_with_log(vec![
+            user("please help me"),
+            assistant("I cannot do that."),
+            assistant("I cannot do that."),
+            assistant("Actually I can."),
+        ]);
+        let operation = DuplicateAssistantMessageOperation::new(4, NUDGE);
+
+        assert!(
+            matches!(
+                run_once(&operation, &session).await,
+                OperationResult::NotApplicable
+            ),
+            "a repetition superseded by a distinct most recent message should not be reported"
+        );
+
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    #[tokio::test]
+    async fn a_repetition_at_the_most_recent_message_is_reported() {
+        let (session, directory, _path) = session_with_log(vec![
+            user("please help me"),
+            assistant("I cannot do that."),
+            assistant("Attempting..."),
+            assistant("I cannot do that."),
+        ]);
+        let operation = DuplicateAssistantMessageOperation::new(4, NUDGE);
+
+        assert!(
+            matches!(
+                run_once(&operation, &session).await,
+                OperationResult::Applied(_)
+            ),
+            "a repetition at the most recent assistant message should be reported"
+        );
+
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    #[tokio::test]
     async fn a_repetition_outside_the_window_is_not_reported() {
         let (session, directory, _path) = session_with_log(vec![
             user("please help me"),
@@ -246,7 +291,7 @@ mod tests {
         let entries = [(shared, "first"), (shared, "second"), (shared, "third")];
 
         assert_eq!(
-            first_repetition(&entries),
+            trailing_repetition(&entries),
             None,
             "a shared digest with differing text is not a repetition"
         );
@@ -258,7 +303,7 @@ mod tests {
         let entries = [(shared, "first"), (shared, "second"), (shared, "first")];
 
         assert_eq!(
-            first_repetition(&entries),
+            trailing_repetition(&entries),
             Some("first"),
             "matching digest and text is a repetition"
         );
