@@ -24,6 +24,8 @@ use oi_kit_provider_types::{
 };
 use rmcp::model::Role;
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 /// This is the name of this operation.
 const OPERATION: &str = "duplicate_assistant_message";
@@ -33,6 +35,7 @@ const OPERATION: &str = "duplicate_assistant_message";
 pub struct DuplicateAssistantMessageOperation {
     window: usize,
     nudge: String,
+    digests: Mutex<DigestCache>,
 }
 
 impl DuplicateAssistantMessageOperation {
@@ -42,6 +45,7 @@ impl DuplicateAssistantMessageOperation {
         Self {
             window,
             nudge: nudge.into(),
+            digests: Mutex::new(DigestCache::new()),
         }
     }
 }
@@ -51,6 +55,49 @@ fn digest(text: &str) -> Vec<u8> {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     hasher.finalize().to_vec()
+}
+
+/// Digests retained across checks, keyed by message id.
+///
+/// A digest only pays for itself if a later check can reuse it, so this cache
+/// is what makes digesting worthwhile rather than an extra pass over the text
+/// on every turn. Entries are keyed by message id and pruned to the messages
+/// currently in the window, which bounds the cache by the window size.
+struct DigestCache {
+    digests: HashMap<String, Vec<u8>>,
+}
+
+impl DigestCache {
+    fn new() -> Self {
+        Self {
+            digests: HashMap::new(),
+        }
+    }
+
+    /// Return the digest of `text`, reusing the digest already held for the
+    /// message when it carries an id that has been seen before. A message
+    /// without an id cannot be keyed, so its digest is computed and not
+    /// retained, which keeps the result independent of the cache.
+    fn digest_of(&mut self, message: &Message, text: &str) -> Vec<u8> {
+        match message.id.as_deref() {
+            Some(id) => self
+                .digests
+                .entry(id.to_owned())
+                .or_insert_with(|| digest(text))
+                .clone(),
+            None => digest(text),
+        }
+    }
+
+    /// Drop the digests of messages that are no longer in the window.
+    fn retain_window(&mut self, window: &[Message]) {
+        let retained: HashSet<&str> = window
+            .iter()
+            .filter(|message| message.role == Role::Assistant)
+            .filter_map(|message| message.id.as_deref())
+            .collect();
+        self.digests.retain(|id, _| retained.contains(id.as_str()));
+    }
 }
 
 /// Return the text of the last entry when its digest and text both repeat an
@@ -70,16 +117,22 @@ fn trailing_repetition<'a>(entries: &[(&[u8], &'a str)]) -> Option<&'a str> {
 /// Return the text of the most recent assistant message in the trailing window
 /// when it exactly repeats an earlier assistant message within that same
 /// window.
-fn repeated_assistant_text(messages: &[Message], window: usize) -> Option<String> {
+fn repeated_assistant_text(
+    messages: &[Message],
+    window: usize,
+    cache: &mut DigestCache,
+) -> Option<String> {
     let start = messages.len().saturating_sub(window);
-    let entries: Vec<(Vec<u8>, String)> = messages[start..]
+    let trailing = &messages[start..];
+    let entries: Vec<(Vec<u8>, String)> = trailing
         .iter()
         .filter(|message| message.role == Role::Assistant)
         .map(|message| {
             let text = message.as_concat_text();
-            (digest(&text), text)
+            (cache.digest_of(message, &text), text)
         })
         .collect();
+    cache.retain_window(trailing);
     let pairs: Vec<(&[u8], &str)> = entries
         .iter()
         .map(|(digest, text)| (digest.as_slice(), text.as_str()))
@@ -104,7 +157,8 @@ where
         _emit: &Emitter,
     ) -> Result<OperationResult<E>> {
         let messages = messages_since_kickoff(conversation)?;
-        if repeated_assistant_text(messages, self.window).is_none() {
+        let mut digests = self.digests.lock().unwrap();
+        if repeated_assistant_text(messages, self.window, &mut digests).is_none() {
             return not_applicable();
         }
         let nudge = Message::user().with_text(self.nudge.clone()).agent_only();
@@ -307,5 +361,86 @@ mod tests {
             Some("first"),
             "matching digest and text is a repetition"
         );
+    }
+
+    #[test]
+    fn a_digest_is_reused_across_checks_for_the_same_message_id() {
+        let mut cache = DigestCache::new();
+        let message = assistant("first text");
+
+        let first = cache.digest_of(&message, "first text");
+        // Asking for a different text under the same id must return the digest
+        // already held, which is only possible if the digest was reused rather
+        // than recomputed.
+        let second = cache.digest_of(&message, "entirely different text");
+
+        assert_eq!(first, second, "the cached digest should be reused");
+        assert_ne!(
+            first,
+            digest("entirely different text"),
+            "a reused digest should not be the digest of the new text"
+        );
+    }
+
+    #[test]
+    fn a_message_without_an_id_is_not_retained() {
+        let mut cache = DigestCache::new();
+        let mut message = assistant("text");
+        message.id = None;
+
+        let computed = cache.digest_of(&message, "text");
+
+        assert_eq!(computed, digest("text"));
+        assert!(
+            cache.digests.is_empty(),
+            "a message that cannot be keyed should not be retained"
+        );
+    }
+
+    #[test]
+    fn digests_aged_out_of_the_window_are_dropped() {
+        let mut cache = DigestCache::new();
+        let aged_out = assistant("aged out");
+        let current = assistant("current");
+        cache.digest_of(&aged_out, "aged out");
+        cache.digest_of(&current, "current");
+
+        cache.retain_window(std::slice::from_ref(&current));
+
+        assert_eq!(
+            cache.digests.len(),
+            1,
+            "only the message still in the window should be retained"
+        );
+        assert!(cache.digests.contains_key(current.id.as_deref().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_repeated_assistant_message_is_reported_on_a_repeated_check() {
+        let (session, directory, _path) = session_with_log(vec![
+            user("please help me"),
+            assistant("I cannot do that."),
+            assistant("I cannot do that."),
+        ]);
+        let operation = DuplicateAssistantMessageOperation::new(4, NUDGE);
+
+        // The second check runs over the same messages, so it exercises the
+        // cached-digest path rather than recomputing every digest.
+        assert!(
+            matches!(
+                run_once(&operation, &session).await,
+                OperationResult::Applied(_)
+            ),
+            "a repetition should be reported on the first check"
+        );
+        assert!(
+            matches!(
+                run_once(&operation, &session).await,
+                OperationResult::Applied(_)
+            ),
+            "a repetition should still be reported when digests are reused"
+        );
+
+        fs::remove_dir_all(&directory).ok();
     }
 }
