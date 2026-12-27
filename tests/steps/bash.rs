@@ -150,6 +150,7 @@ async fn resolve(crate_name: &str, cargo_home: Option<&Path>) -> ScriptOutcome {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         success: output.status.success(),
+        exit_code: output.status.code().unwrap_or(-1),
     }
 }
 

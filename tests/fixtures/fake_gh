@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+#
+# A stub of the `gh` CLI, serving GraphQL from a board fixture.
+#
+# This stands in for the GitHub API rather than reimplementing it: it answers the
+# operations the dispatcher issues with responses that conform to the GitHub
+# GraphQL schema, and records mutations so that a scenario can assert on what the
+# board became and not only on what was printed.
+#
+# Responses are keyed on the operation's root field and kind - a query against
+# `node`, a query against an owner's `projectV2`, or a mutation - because those
+# are facts of the schema. Keying on the query text instead would tie the stub to
+# the wording of the operations rather than to the contract they express.
+#
+# Written against bash 3.2, which is what the other scripts in this repository
+# also target: no associative arrays and no `mapfile`.
+
+set -euo pipefail
+
+BOARD="${FAKE_GH_BOARD:?FAKE_GH_BOARD is required}"
+EDGES="${FAKE_GH_EDGES:-}"
+PROJECT_ID="${FAKE_GH_PROJECT_ID:-}"
+OWNER_KIND="${FAKE_GH_OWNER_KIND:-user}"
+PAGE_SIZE_DEFAULT="${FAKE_GH_PAGE_SIZE:-100}"
+LOG="${FAKE_GH_LOG:-}"
+
+[ "${1:-}" = "api" ] || { printf 'fake gh: unsupported command: %s\n' "${1:-}" >&2; exit 1; }
+[ "${2:-}" = "graphql" ] || { printf 'fake gh: unsupported api subcommand: %s\n' "${2:-}" >&2; exit 1; }
+shift 2
+
+args=("$@")
+query=""
+for a in ${args[@]+"${args[@]}"}; do
+  case "$a" in query=*) query="${a#query=}" ;; esac
+done
+[ -n "$query" ] || { printf 'fake gh: no query was supplied\n' >&2; exit 1; }
+
+# The value supplied for a variable, or nothing if it was not supplied.
+var_value() {
+  local key="$1" prev="" a
+  for a in ${args[@]+"${args[@]}"}; do
+    case "$prev" in -f|-F) ;; *) prev="$a"; continue ;; esac
+    case "$a" in "$key"=*) printf '%s' "${a#*=}"; return 0 ;; esac
+    prev="$a"
+  done
+  return 1
+}
+
+count_lines() {
+  local n
+  n="$(wc -l < "$1" | tr -d '[:space:]')"
+  printf '%s' "${n:-0}"
+}
+
+# The project, reported under whichever owner kind the scenario arranged for it.
+# The kind that does not match reports null, so that a dispatcher which tries
+# both falls through to the one that matches, as it would against the real API.
+respond_project() {
+  local kind="$1"
+  if [ "$kind" != "$OWNER_KIND" ]; then
+    printf '{"data":{"%s":{"projectV2":null}}}\n' "$kind"
+    return 0
+  fi
+  case "$kind" in
+    user)
+      jq -n --arg id "$PROJECT_ID" \
+        '{data:{user:{projectV2:{id:$id,title:"stub"}}}}' ;;
+    organization)
+      jq -n --arg id "$PROJECT_ID" \
+        '{data:{organization:{projectV2:{id:$id,title:"stub"}}}}' ;;
+    *)
+      printf 'fake gh: unknown owner kind: %s\n' "$kind" >&2
+      return 1 ;;
+  esac
+}
+
+# Every item on the board, paginated. The response carries every field an item
+# has rather than only the ones a particular caller asked for, so that one
+# response serves every read of the board.
+respond_items() {
+  local page_size after start end total has_next cursor nodes i line
+  page_size="$(var_value pageSize || true)"
+  [ -n "$page_size" ] || page_size="$PAGE_SIZE_DEFAULT"
+  after="$(var_value after || true)"
+
+  total="$(count_lines "$BOARD")"
+  start=0
+  if [ -n "$after" ]; then start="$after"; fi
+  end=$((start + page_size))
+  if [ "$end" -gt "$total" ]; then end="$total"; fi
+  has_next=false
+  if [ "$end" -lt "$total" ]; then has_next=true; fi
+  cursor="$end"
+
+  nodes="[]"
+  i=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if [ "$i" -ge "$start" ] && [ "$i" -lt "$end" ]; then
+      nodes="$(printf '%s' "$nodes" | jq -c \
+        --arg n "$(printf '%s' "$line" | cut -f1)" \
+        --arg s "$(printf '%s' "$line" | cut -f2)" \
+        --arg u "$(printf '%s' "$line" | cut -f3)" \
+        '. + [{
+           id: ("PVTI_" + $n),
+           content: { number: ($n|tonumber),
+                      url: ("https://github.com/mwhipple/al/issues/" + $n),
+                      state: "OPEN" },
+           status: (if $s == "" then null else {name:$s} end),
+           urgency: (if $u == "" then null else {name:$u} end)
+         }]')"
+    fi
+    i=$((i + 1))
+  done < "$BOARD"
+
+  jq -n --argjson nodes "$nodes" --argjson hasNext "$has_next" --arg cursor "$cursor" \
+    '{data:{node:{items:{nodes:$nodes,
+      pageInfo:{hasNextPage:$hasNext,endCursor:$cursor}}}}}'
+}
+
+# Record what was changed and acknowledge it, as the real mutation does.
+respond_mutation() {
+  local item_id field_id option_id
+  item_id="$(var_value itemId || true)"
+  field_id="$(var_value fieldId || true)"
+  option_id="$(var_value optionId || true)"
+
+  if [ -n "$LOG" ]; then
+    printf '%s\t%s\t%s\n' "$item_id" "$field_id" "$option_id" >> "$LOG"
+  fi
+
+  jq -n --arg id "$item_id" \
+    '{data:{updateProjectV2ItemFieldValue:{projectV2Item:{id:$id}}}}'
+}
+
+case "$query" in
+  *mutation*)
+    respond_mutation
+    ;;
+  *"projectV2(number:"*)
+    case "$query" in
+      *"organization(login:"*) respond_project organization ;;
+      *)                       respond_project user ;;
+    esac
+    ;;
+  *"node(id:"*)
+    respond_items
+    ;;
+  *)
+    printf 'fake gh: the stub does not serve this query\n%s\n' "$query" >&2
+    exit 1
+    ;;
+esac
