@@ -58,6 +58,22 @@ struct GhDispatch {
     owner_kind: String,
     /// The id the stub reports for the project.
     project_id: String,
+    /// An argument the scenario hands to the dispatcher instead of none.
+    argument: Option<String>,
+    /// The repository the scenario states, overriding the one that is inferred.
+    repo: Option<String>,
+    /// The project reference the scenario states, overriding the project number.
+    project_ref: Option<String>,
+    /// Whether the scenario has arranged for the graph to be unavailable.
+    graph_unavailable: bool,
+    /// How many items the stub serves at a time, to exercise paging.
+    page_size: Option<u32>,
+    /// Whether the stub reports that no such project exists.
+    project_missing: bool,
+    /// After how many successful calls the stub faults, if it faults at all.
+    fault_after: Option<u32>,
+    /// The error the stub reports once it faults, if it reports an error.
+    fault_error: Option<String>,
 }
 
 #[tokio::main]
