@@ -119,20 +119,55 @@ async fn the_dispatcher_runs(w: &mut World) {
         .expect("the graph fixture should be written");
 
     let script = crate_root().join("scripts/gh_dispatch");
-    let output = Command::new(&script)
+    let mut command = Command::new(&script);
+    command
         .current_dir(crate_root())
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))
-        .env("PROJECT", d.project_number.to_string())
-        .env("REPO", REPO)
-        .env("GH_DISPATCH_GRAPH", dir.join("bin/gh_issue_graph"))
+        .env(
+            "PROJECT",
+            d.project_ref
+                .clone()
+                .unwrap_or_else(|| d.project_number.to_string()),
+        )
+        .env("REPO", d.repo.clone().unwrap_or_else(|| REPO.to_string()))
         .env("FAKE_GH_BOARD", dir.join("board.tsv"))
         .env("FAKE_GH_PROJECT_ID", &d.project_id)
         .env("FAKE_GH_OWNER_KIND", &d.owner_kind)
         .env("FAKE_GH_EDGES", dir.join("edges.tsv"))
         .env("FAKE_GH_LOG", dir.join("mutations.tsv"))
+        .env("FAKE_GH_CALLS", dir.join("calls.tsv"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    // The graph is a dependency like any other, so a scenario can arrange for it
+    // to be missing rather than leaving the run to happen to find one.
+    command.env(
+        "GH_DISPATCH_GRAPH",
+        if d.graph_unavailable {
+            dir.join("bin/no_such_graph")
+        } else {
+            dir.join("bin/gh_issue_graph")
+        },
+    );
+
+    if let Some(size) = d.page_size {
+        command.env("FAKE_GH_PAGE_SIZE", size.to_string());
+    }
+    if d.project_missing {
+        command.env("FAKE_GH_PROJECT_MISSING", "1");
+    }
+    if let Some(after) = d.fault_after {
+        command.env("FAKE_GH_FAULT_AFTER", after.to_string());
+    }
+    if let Some(message) = &d.fault_error {
+        command.env("FAKE_GH_FAULT_ERROR", message);
+    }
+    if let Some(argument) = &d.argument {
+        command.arg(argument);
+    }
+
+    let output = command
         .output()
         .await
         .unwrap_or_else(|e| panic!("{} should have run: {e}", script.display()));
@@ -285,6 +320,79 @@ fn dispatch_ref(w: &World) -> &GhDispatch {
     w.gh_dispatch
         .as_ref()
         .expect("the GitHub API should have been stubbed before the board is inspected")
+}
+
+/// Invoke the dispatcher with an argument, for the paths that turn on how it was
+/// called rather than on what is on the board.
+#[given(expr = "the dispatcher is invoked with {string}")]
+async fn the_dispatcher_is_invoked_with(w: &mut World, argument: String) {
+    dispatch(w).argument = Some(argument);
+}
+
+/// State the repository the dispatcher is told it is running in.
+///
+/// Stating it rather than inheriting it keeps the specification independent of
+/// whichever checkout the suite happens to be run from.
+#[given(expr = "the repository is {string}")]
+async fn the_repository_is(w: &mut World, repo: String) {
+    dispatch(w).repo = Some(repo);
+}
+
+/// State the project reference the dispatcher is given.
+#[given(expr = "the project is {string}")]
+async fn the_project_is(w: &mut World, project: String) {
+    dispatch(w).project_ref = Some(project);
+}
+
+/// Arrange for the project to be one that cannot be found.
+#[given("no such project exists")]
+async fn no_such_project_exists(w: &mut World) {
+    dispatch(w).project_missing = true;
+}
+
+/// Arrange for the graph to be missing, which is a precondition the dispatcher
+/// checks before it does any work.
+#[given("the graph is unavailable")]
+async fn the_graph_is_unavailable(w: &mut World) {
+    dispatch(w).graph_unavailable = true;
+}
+
+/// Arrange for the board to be served in small pages, so that reading it across
+/// several pages is exercised rather than assumed.
+#[given(expr = "the board is served in pages of {int}")]
+async fn the_board_is_served_in_pages(w: &mut World, size: u32) {
+    dispatch(w).page_size = Some(size);
+}
+
+/// Arrange for a call to the API to fail.
+///
+/// Which call fails is not what the scenario is about, so the dispatcher is left
+/// to get as far as it would before the failure lands.
+#[given("a call to the API fails")]
+async fn a_call_to_the_api_fails(w: &mut World) {
+    dispatch(w).fault_after = Some(1);
+}
+
+/// Arrange for a call to the API to report an error.
+#[given(expr = "a call to the API reports an error {string}")]
+async fn a_call_to_the_api_reports_an_error(w: &mut World, message: String) {
+    dispatch(w).fault_after = Some(1);
+    dispatch(w).fault_error = Some(message);
+}
+
+
+/// Assert on what the dispatcher reported.
+///
+/// Which stream a diagnostic went to is not part of what a scenario is stating,
+/// so both are considered.
+#[then(expr = "the dispatcher reports {string}")]
+async fn the_dispatcher_reports(w: &mut World, expected: String) {
+    let outcome = latest(w);
+    let reported = format!("{}{}", outcome.stdout, outcome.stderr);
+    assert!(
+        reported.contains(&expected),
+        "expected the dispatcher to report {expected:?}; it reported: {reported:?}"
+    );
 }
 
 /// The most recent invocation, failing the scenario if there has not been one.
