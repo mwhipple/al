@@ -4,13 +4,14 @@
 
 /// Pull in session support.
 use crate::{
+    al_inference_runner::InferenceRunner,
     forwarding_inference::ForwardingInference,
+    recoverability::{Recoverability, UnrecoverableErrorOperation},
     session::{ExecutionEnvironment, Session},
     shell::Shell,
     token_estimator::CharacterTokenEstimator,
-    al_inference_runner::InferenceRunner,
 };
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use log::{debug, info, trace};
 use oi_kit_agent::{
@@ -25,18 +26,11 @@ use oi_kit_agent::{
 use oi_kit_context_management::{DEFAULT_COMPACTION_THRESHOLD, ProviderModel};
 use oi_kit_providers::{
     base::Provider,
-    conversation::{
-        Conversation,
-        message::Message,
-        token_usage::ProviderUsage,
-    },
+    conversation::{Conversation, message::Message, token_usage::ProviderUsage},
     model::ModelConfig,
 };
 use std::{num::NonZero, sync::Arc};
-use tokio::{
-    sync::mpsc::UnboundedReceiver,
-    task::JoinHandle,
-};
+use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 /// Provide some of the context within which a request will be evaluated.
@@ -171,15 +165,21 @@ pub struct Runtime<S: Sinker> {
     /// window configured there is nothing to compare against and no operation
     /// is added to the machine.
     compaction: Option<Arc<CompactionOperation>>,
+    /// Stop the run when the policy classifies a trailing error as unrecoverable.
+    ///
+    /// The operation is shared rather than rebuilt per turn because the policy
+    /// it is configured with is a boxed predicate, which cannot be cloned.
+    unrecoverable: Arc<UnrecoverableErrorOperation>,
 }
 impl<S: Sinker> Runtime<S> {
     /// Produce a runtime with the provided fields.
     pub fn create(
-          cancel: CancellationToken,
-          exec: ExecutionEnvironment,
-          sinker: S,
-          system_prompt: String,
-          context_size: Option<NonZero<u32>>,
+        cancel: CancellationToken,
+        exec: ExecutionEnvironment,
+        sinker: S,
+        system_prompt: String,
+        context_size: Option<NonZero<u32>>,
+        recoverability: Recoverability,
     ) -> Self {
         let request_context = Arc::new(RequestContext { system_prompt });
         let compaction_model = Arc::new(ProviderModel::new(exec.provider(), exec.model_config()));
@@ -191,7 +191,15 @@ impl<S: Sinker> Runtime<S> {
                 DEFAULT_COMPACTION_THRESHOLD,
             ))
         });
-        Runtime { cancel, exec, sinker, request_context, compaction }
+        let unrecoverable = Arc::new(UnrecoverableErrorOperation::new(recoverability));
+        Runtime {
+            cancel,
+            exec,
+            sinker,
+            request_context,
+            compaction,
+            unrecoverable,
+        }
     }
 
     /// Produce a snapshot of the contained Session.
@@ -210,7 +218,14 @@ impl<S: Sinker> Runtime<S> {
         let emitter = Emitter::new(tx, self.cancel.clone());
         let sink = self.sinker.sink(rx);
         let id = self.session_snapshot().id;
-        let machine = agent(self.exec.provider(), self.exec.model_config(), self.cancel.clone(), self.request_context.clone(), self.compaction.clone());
+        let machine = agent(
+            self.exec.provider(),
+            self.exec.model_config(),
+            self.cancel.clone(),
+            self.request_context.clone(),
+            self.compaction.clone(),
+            self.unrecoverable.clone(),
+        );
         let result = machine.run(self, &id, &emitter).await;
         drop(emitter);
         let _ = sink.await?;
@@ -306,16 +321,19 @@ impl<S: Sinker> SessionLoader<Session> for Runtime<S> {
 /// Knowledge of the specific tools should be extracted to main.
 /// Each tool should likely provide its own handler or something.
 fn agent(
-     provider: Arc<dyn Provider>,
-     model: ModelConfig,
-     cancel: CancellationToken,
-     request_context: Arc<RequestContext>,
-     compaction: Option<Arc<CompactionOperation>>,
+    provider: Arc<dyn Provider>,
+    model: ModelConfig,
+    cancel: CancellationToken,
+    request_context: Arc<RequestContext>,
+    compaction: Option<Arc<CompactionOperation>>,
+    unrecoverable: Arc<UnrecoverableErrorOperation>,
 ) -> StateMachine<'static, Session, Effect> {
     let inferrer = InferenceRunner::<Session, Effect>::new(provider, model)
         .with_request_preparer(request_context);
     let poker = ForwardingInference::create(inferrer, |c| {
-        let result = !c.last().is_some_and(|m| m.as_concat_text().contains("\nOVER AND OUT"));
+        let result = !c
+            .last()
+            .is_some_and(|m| m.as_concat_text().contains("\nOVER AND OUT"));
         debug!("Apply inference? {}", result);
         result
     });
@@ -328,7 +346,13 @@ fn agent(
     steps.push(Step::Operation(Arc::new(
         ToolOperation::<Session>::new().with_async_tool::<Shell>(),
     )));
-    steps.push(Step::Operation(Arc::new(UnhandledToolCallsOperation::new())));
+    steps.push(Step::Operation(
+        Arc::new(UnhandledToolCallsOperation::new()),
+    ));
+    // This has to run ahead of inference, which is what produces the trailing
+    // error in the first place: once an unrecoverable error is trailing there
+    // is nothing left to infer, and issuing another request would only loop.
+    steps.push(Step::Operation(unrecoverable));
     steps.push(Step::Inference(Arc::new(poker)));
     StateMachine::new(steps, cancel)
 }

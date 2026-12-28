@@ -59,7 +59,7 @@ use tokio_util::sync::CancellationToken;
 use al::{
     cfg, chatml, cli, delegating_provider, llama_cpp_generator, llama_template,
     loop_guard,
-    preconditions, runtime,
+    preconditions, recoverability, runtime,
     session, session_store,
 };
 
@@ -75,7 +75,8 @@ use al::{
 async fn main() -> Result<()> {
     env_logger::init();
 
-    let cfg_path = env::var("AL_CONFIG_FILE").context("AL_CONFIG_FILE must be set in the environment")?;
+    let cfg_path =
+        env::var("AL_CONFIG_FILE").context("AL_CONFIG_FILE must be set in the environment")?;
     let cfg = cfg::Config::from_path(cfg_path)?;
     let model_info = cfg.model_info();
     let model_path = cfg.model_path().expect("model.path is required");
@@ -119,10 +120,17 @@ async fn main() -> Result<()> {
 
     let runtime = runtime::Runtime::create(
         cancel.clone(),
-        session::ExecutionEnvironment::start_session(provider, model_config, cwd, directory, metadata)?,
+        session::ExecutionEnvironment::start_session(
+            provider,
+            model_config,
+            cwd,
+            directory,
+            metadata,
+        )?,
         cli::Rendererer,
         system_prompt,
         cfg.context_size(),
+        cli::instance_recoverability(),
     );
     cli::cli_input(runtime, cancel.clone()).await?;
     Ok(())
