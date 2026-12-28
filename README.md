@@ -20,3 +20,19 @@ Assorted information will be tracked in the
 
 Upcoming work is tracked in the
 [repository issues](https://github.com/mwhipple/al/issues).
+
+## Specifications
+
+Behaviour is specified in Gherkin feature files under `tests/features`. Those
+feature files are executable, and running them is:
+
+```console
+make spec
+```
+
+`make check` runs the same specifications, because it runs `cargo test` and the
+feature files are a test target of the crate.
+
+`scripts/spec_can_fail` demonstrates that the specifications can fail: it
+applies a known violation to the code under specification, asserts that the
+suite reports failure, and restores the working tree.
