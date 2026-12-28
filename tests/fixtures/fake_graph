@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# A stand-in for `gh_issue_graph`, selected by the dispatcher through
+# GH_DISPATCH_GRAPH.
+#
+# It emits the relation rows in the column layout the real producer documents,
+# so the dispatcher is exercised against the same shape of input it would meet
+# in a real run. The rows come from a fixture rather than from a repository,
+# which is what lets a scenario describe a dependency graph directly.
+set -euo pipefail
+
+EDGES="${FAKE_GH_EDGES:-}"
+
+# The real producer prints this header; the dispatcher's reader skips it because
+# it does not match the relation it looks for.
+printf '# columns: from\tto\ttype\tfrom_state\tto_state\tcomponent\n'
+
+if [ -n "$EDGES" ] && [ -s "$EDGES" ]; then
+  cat "$EDGES"
+fi
