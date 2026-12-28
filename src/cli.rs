@@ -52,15 +52,10 @@ use crate::recoverability::Recoverability;
 use crate::runtime::{Runtime, Sinker};
 
 use anyhow::Result;
-use log::{info, warn, error};
-use oi_kit_providers::{
-    conversation::message::MessageContent,
-};
+use log::{error, info, warn};
+use oi_kit_agent::{events::AgentEvent, machine::MachineSession};
 use oi_kit_provider_types::conversation::message::MessageErrorKind;
-use oi_kit_agent::{
-    events::AgentEvent,
-    machine::MachineSession,
-};
+use oi_kit_providers::conversation::message::MessageContent;
 use std::io::{self, Error, Read, Write};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
@@ -95,7 +90,10 @@ enum ErrorAction {
 /// is instance configuration rather than a default on the handler itself, so
 /// that [Recoverability] stays indifferent to specific error kinds and the
 /// full policy is present during construction.
-fn instance_recoverability() -> Recoverability {
+///
+/// It is supplied to the [Runtime] as well, because the same policy now
+/// configures the state-machine operation that stops the run.
+pub(crate) fn instance_recoverability() -> Recoverability {
     Box::new(|kind| !matches!(kind, MessageErrorKind::ContextLengthExceeded))
 }
 
@@ -116,7 +114,7 @@ fn error_action(kind: &MessageErrorKind, recoverability: &Recoverability) -> Err
 ///
 /// This currently makes use of standard streams
 /// (which could presumably be redirected).
-pub async fn cli_input<S:Sinker>(
+pub async fn cli_input<S: Sinker>(
     mut runtime: Runtime<S>,
     cancel: CancellationToken,
 ) -> Result<()> {
@@ -143,11 +141,14 @@ pub async fn cli_input<S:Sinker>(
         if prompt.trim().is_empty() {
             continue;
         }
-        let session = runtime.process_from_user(&prompt).await
+        let session = runtime
+            .process_from_user(&prompt)
+            .await
             .map_err(anyhow::Error::from)?;
-        if let Some(kind) = session.conversation().and_then(|conv|
-            conv.last().and_then(|message| message.error_kind())
-        ) {
+        if let Some(kind) = session
+            .conversation()
+            .and_then(|conv| conv.last().and_then(|message| message.error_kind()))
+        {
             match error_action(&kind, &recoverability) {
                 ErrorAction::EndRun => {
                     unrecoverable = Some(kind);
@@ -158,7 +159,7 @@ pub async fn cli_input<S:Sinker>(
                 }
             }
         }
-     }
+    }
 
     if let Some(kind) = unrecoverable {
         // `process_from_user` has already settled the renderer, and the
@@ -187,13 +188,13 @@ fn stdin_lines() -> tokio::sync::mpsc::Receiver<io::Result<String>> {
         let mut input = vec![];
         let _ = match io::stdin().lock().read_to_end(&mut input) {
             Err(e) => tx.blocking_send(Err(e)),
-        Ok(_) => match str::from_utf8(&input) {
+            Ok(_) => match str::from_utf8(&input) {
                 Ok(input_string) => tx.blocking_send(Ok(input_string.to_string())),
                 Err(e) => tx.blocking_send(Err(std::io::Error::other(e))),
             },
         };
-   });
-   rx
+    });
+    rx
 }
 
 /// Provide a [Sinker] to render output in the CLI.
@@ -202,10 +203,7 @@ fn stdin_lines() -> tokio::sync::mpsc::Receiver<io::Result<String>> {
 pub struct Rendererer;
 
 impl Sinker for Rendererer {
-    fn sink(
-        &self,
-        mut rx: UnboundedReceiver<AgentEvent>,
-    ) -> JoinHandle<Result<(), Error>> {
+    fn sink(&self, mut rx: UnboundedReceiver<AgentEvent>) -> JoinHandle<Result<(), Error>> {
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 info!("Rendering event");
@@ -215,34 +213,35 @@ impl Sinker for Rendererer {
                             MessageContent::Text(text) => {
                                 print!("{}", text.text);
                                 io::stdout().flush()?;
-                            },
+                            }
                             MessageContent::Error(error) => {
                                 error!("{:?}", error);
-                                    match error.kind {
-                                        MessageErrorKind::ContextLengthExceeded => println!(
-                                            "{}\n\n See: https://github.com/mwhipple/al/discussions/37",
-                                        error.message),
-                                        _ => println!("\n{}", error.message),
-                                    }
-                            },
+                                match error.kind {
+                                    MessageErrorKind::ContextLengthExceeded => println!(
+                                        "{}\n\n See: https://github.com/mwhipple/al/discussions/37",
+                                        error.message
+                                    ),
+                                    _ => println!("\n{}", error.message),
+                                }
+                            }
                             MessageContent::SystemNotification(note) => {
                                 info!("Notification: {}", note.msg);
                                 println!("\n{}", note.msg);
-                            },
+                            }
                             MessageContent::ToolRequest(req) => {
                                 println!("Invoking {:?}", req);
-                            },
-                            MessageContent::ToolResponse(_) => {},
+                            }
+                            MessageContent::ToolResponse(_) => {}
                             _ => {
                                 warn!("Unsupported event: {}", content);
-                            },
+                            }
                         }
                     }
                 }
-           }
-           println!();
-           Ok::<_, io::Error>(())
-       })
+            }
+            println!();
+            Ok::<_, io::Error>(())
+        })
     }
 }
 
