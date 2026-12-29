@@ -48,7 +48,6 @@
 //! it should likely be translated to an appropriate session message
 //! sent over stdout, but could also be complemented by a
 //! a stderr diagnostic (log) message.
-use crate::recoverability::Recoverability;
 use crate::runtime::{Runtime, Sinker};
 
 use anyhow::Result;
@@ -72,43 +71,6 @@ use tokio_util::sync::CancellationToken;
 /// "failed here, but retrying elsewhere may succeed" meaning.
 pub const EXIT_UNRECOVERABLE_ERROR: i32 = 75;
 
-/// What to do after a turn ended in an error.
-///
-/// This is separated from [cli_input] so the decision can be exercised
-/// without a model and without running [std::process::exit].
-#[derive(Debug, PartialEq, Eq)]
-enum ErrorAction {
-    /// The session may continue, so the user is invited to send another message.
-    Continue,
-    /// The run must end, exiting with [EXIT_UNRECOVERABLE_ERROR].
-    EndRun,
-}
-
-/// The recoverability policy for this instance.
-///
-/// A context overflow ends the run while every other kind may continue. This
-/// is instance configuration rather than a default on the handler itself, so
-/// that [Recoverability] stays indifferent to specific error kinds and the
-/// full policy is present during construction.
-///
-/// It is supplied to the [Runtime] as well, because the same policy now
-/// configures the state-machine operation that stops the run.
-pub(crate) fn instance_recoverability() -> Recoverability {
-    Box::new(|kind| !matches!(kind, MessageErrorKind::ContextLengthExceeded))
-}
-
-/// Decide what to do after `kind` was observed as a trailing error.
-///
-/// The classification comes entirely from `recoverability`, so no error kind
-/// is special-cased here and the behavior can be adjusted programmatically.
-fn error_action(kind: &MessageErrorKind, recoverability: &Recoverability) -> ErrorAction {
-    if recoverability(kind) {
-        ErrorAction::Continue
-    } else {
-        ErrorAction::EndRun
-    }
-}
-
 /// Produce an input driven by the CLI
 /// which will call `runtime` and respect `cancel`.
 ///
@@ -118,9 +80,8 @@ pub async fn cli_input<S: Sinker>(
     mut runtime: Runtime<S>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let recoverability = instance_recoverability();
     let mut lines = stdin_lines();
-    let mut unrecoverable: Option<MessageErrorKind> = None;
+    let mut trailing_error: Option<MessageErrorKind> = None;
     loop {
         if cancel.is_cancelled() {
             break;
@@ -145,29 +106,28 @@ pub async fn cli_input<S: Sinker>(
             .process_from_user(&prompt)
             .await
             .map_err(anyhow::Error::from)?;
-        if let Some(kind) = session
+        trailing_error = session
             .conversation()
-            .and_then(|conv| conv.last().and_then(|message| message.error_kind()))
-        {
-            match error_action(&kind, &recoverability) {
-                ErrorAction::EndRun => {
-                    unrecoverable = Some(kind);
-                    break;
-                }
-                ErrorAction::Continue => {
-                    println!("Request failed. Send another message to retry.");
-                }
-            }
+            .and_then(|conv| conv.last().and_then(|message| message.error_kind()));
+        // A trailing error that did not stop the run is one the instance
+        // policy allows to continue, so the user is invited to retry. The
+        // decision is not made here: stopping the run is expressed through
+        // the cancellation token, which this module only observes.
+        if trailing_error.is_some() && !cancel.is_cancelled() {
+            println!("Request failed. Send another message to retry.");
         }
     }
 
-    if let Some(kind) = unrecoverable {
+    if cancel.is_cancelled() {
         // `process_from_user` has already settled the renderer, and the
         // renderer has already shown the error itself (including the
         // context-length guidance), so this is an ancillary diagnostic on
         // stderr rather than a session message. It deliberately does not
         // suggest retrying, which would contradict that rendering.
-        eprintln!("Unrecoverable error ({kind:?}); ending the run.");
+        match trailing_error {
+            Some(kind) => eprintln!("Unrecoverable error ({kind:?}); ending the run."),
+            None => eprintln!("Unrecoverable error; ending the run."),
+        }
         // Release the provider (and with it the backend context) before
         // exiting, so that process teardown does not run the backend's
         // cleanup assertions against a context that is still in use.
@@ -242,49 +202,5 @@ impl Sinker for Rendererer {
             println!();
             Ok::<_, io::Error>(())
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// End-to-end verification can only produce the error the backend
-    /// actually raises (a context overflow), so the recoverable corner
-    /// case is exercised here by supplying the predicate directly.
-    #[test]
-    fn unrecoverable_errors_end_the_run() {
-        let recoverability = instance_recoverability();
-        assert_eq!(
-            error_action(&MessageErrorKind::ContextLengthExceeded, &recoverability),
-            ErrorAction::EndRun
-        );
-    }
-
-    #[test]
-    fn recoverable_errors_keep_the_session_going() {
-        let recoverability = instance_recoverability();
-        for kind in [
-            MessageErrorKind::Authentication,
-            MessageErrorKind::CreditsExhausted,
-            MessageErrorKind::ResourceExhausted,
-            MessageErrorKind::Other,
-        ] {
-            assert_eq!(
-                error_action(&kind, &recoverability),
-                ErrorAction::Continue,
-                "{kind:?} should not end the run"
-            );
-        }
-    }
-
-    #[test]
-    fn a_supplied_predicate_can_make_the_overflow_recoverable() {
-        let recoverability: Recoverability = Box::new(|_| true);
-        assert_eq!(
-            error_action(&MessageErrorKind::ContextLengthExceeded, &recoverability),
-            ErrorAction::Continue,
-            "the decision should follow the supplied configuration"
-        );
     }
 }

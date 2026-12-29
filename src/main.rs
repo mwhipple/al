@@ -52,6 +52,7 @@
 //! [tokio]: https://tokio.rs/
 use anyhow::{Context, Result};
 
+use oi_kit_provider_types::conversation::message::MessageErrorKind;
 use oi_kit_providers::{base::Provider, model::ModelConfig};
 use std::env;
 use tokio_util::sync::CancellationToken;
@@ -130,8 +131,24 @@ async fn main() -> Result<()> {
         cli::Rendererer,
         system_prompt,
         cfg.context_size(),
-        cli::instance_recoverability(),
+        instance_recoverability(),
     );
     cli::cli_input(runtime, cancel.clone()).await?;
     Ok(())
+}
+
+/// The recoverability policy for this instance.
+///
+/// A context overflow ends the run while every other kind may continue. This
+/// is instance configuration rather than a default on the handler itself, so
+/// that [recoverability::Recoverability] stays indifferent to specific error
+/// kinds and the full policy is present during construction.
+///
+/// It is supplied to the [runtime::Runtime] as well, because the same policy
+/// configures the state-machine operation that stops the run. The runtime is
+/// only aware of the predicate and of the error kind it is given, so the
+/// classification of any particular kind stays here with the rest of the
+/// wiring.
+fn instance_recoverability() -> recoverability::Recoverability {
+    Box::new(|kind| !matches!(kind, MessageErrorKind::ContextLengthExceeded))
 }
