@@ -22,6 +22,8 @@ struct World {
     cargo_home: Option<PathBuf>,
     /// Every script invocation a scenario has made, in the order they were made.
     scripts: Vec<ScriptOutcome>,
+    /// The C program a scenario has arranged for the check under specification.
+    check_program: Option<PathBuf>,
 }
 
 /// The result of one invocation of a script under specification.

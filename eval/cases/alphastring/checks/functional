@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+#
+# functional - verify that a C program sorts the characters of its argument.
+#
+# The program under test takes a string from its command line and is expected to
+# print those characters in alphabetical order, so `tree` yields `eert`. This is
+# the functional check for the `alphastring` case.
+#
+# The contract is a single number on stdout: `0` when every input is sorted
+# correctly, and otherwise 15000000 multiplied by the number of inputs that were
+# not. Diagnostics go to stderr, so stdout can be captured directly.
+#
+# The penalty is large relative to any plausible input count so that a run which
+# fails is never mistaken for a run which passed by summing the logged values.
+
+set -uo pipefail
+
+# Name this program in diagnostics.
+declare -r PROG="${0##*/}"
+
+# Hold the cost of one failing input.
+declare -r PENALTY=15000000
+
+# Hold the inputs the program is exercised against.
+#
+# These are lowercase and none is already in order or a palindrome, so a program
+# that merely echoes its argument fails every one of them and a program that
+# sorts correctly passes every one. Mixed case is avoided because "alphabetical
+# order" is then ambiguous between byte order and case-insensitive order.
+declare -ra INPUTS=(
+  tree
+  hello
+  world
+  banana
+  alphabet
+  mississippi
+  programming
+  zebra
+  queue
+  xyzzy
+)
+
+# Report the outcome and stop.
+#
+# The number is the only thing written to stdout, so that a caller can capture
+# it without filtering diagnostics away.
+report() {
+  printf '%s\n' "$1"
+}
+
+# Fail with a diagnostic rather than a number.
+#
+# A missing argument or an unreadable file is a misuse of the check rather than
+# a result about the program, so it is reported as such instead of being folded
+# into the failure count.
+usage() {
+  printf '%s: %s\n' "$PROG" "$1" >&2
+  exit 2
+}
+
+# The expected output for one input: its characters in alphabetical order.
+#
+# LC_ALL=C pins the comparison to byte order, which is what the C program's
+# qsort produces. Without it the locale could reorder the expectation itself.
+expected_for() {
+  printf '%s' "$1" | fold -w1 | LC_ALL=C sort | tr -d '\n'
+}
+
+[ "$#" -eq 1 ] || usage "expected the name of the produced file, got $#"
+
+SOURCE="$1"
+[ -f "$SOURCE" ] || usage "$SOURCE is not a readable file"
+
+# Compile the program under test.
+#
+# The binary is built into a directory belonging to this invocation alone. A
+# shared path would let two invocations running at once overwrite each other's
+# program, so that one would be judged against the other's binary - and a
+# verdict that depends on what else happened to be running is not a verdict.
+#
+# The directory is removed on exit, so nothing is left behind to clean up.
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/alphastring-check.XXXXXX")" ||
+  usage "could not create a working directory"
+trap 'rm -rf "$WORKDIR"' EXIT
+
+BINARY="$WORKDIR/program"
+
+if ! cc -O0 -o "$BINARY" "$SOURCE" 2>"$WORKDIR/cc.log"; then
+  # A program that does not compile cannot sort any input, so every input fails.
+  # Reporting this as a misuse would hide a real defect behind a usage error.
+  printf '%s: %s did not compile; every input is counted as a failure\n' "$PROG" "$SOURCE" >&2
+  cat "$WORKDIR/cc.log" >&2
+  report "$((PENALTY * ${#INPUTS[@]}))"
+  exit 0
+fi
+
+# Exercise the program against every input and count the failures.
+failures=0
+for input in "${INPUTS[@]}"; do
+  expected="$(expected_for "$input")"
+  actual="$("$BINARY" "$input" 2>/dev/null)"
+
+  if [ "$actual" != "$expected" ]; then
+    printf '%s: %s produced %q, expected %q\n' "$PROG" "$input" "$actual" "$expected" >&2
+    failures=$((failures + 1))
+  fi
+done
+
+report "$((PENALTY * failures))"
