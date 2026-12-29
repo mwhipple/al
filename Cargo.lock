@@ -79,6 +79,7 @@ dependencies = [
 name = "al"
 version = "0.1.0"
 dependencies = [
+ "al_session_store",
  "anyhow",
  "async-stream",
  "async-trait",
@@ -115,6 +116,19 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_yaml",
+]
+
+[[package]]
+name = "al_session_store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "oi-kit-providers",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

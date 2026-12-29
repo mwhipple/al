@@ -61,8 +61,10 @@ use al::{
     cfg, chatml, cli, delegating_provider, llama_cpp_generator, llama_template,
     loop_guard,
     preconditions, recoverability, runtime,
-    session, session_store,
+    session,
 };
+
+use al_session_store::SessionMetadata;
 
 /// Launch al.
 ///
@@ -97,7 +99,7 @@ async fn main() -> Result<()> {
     let provider = delegating_provider::DelegatingProvider::create("Test", generator, stringifier);
     let provider_name = provider.get_name().to_string();
 
-    let metadata = session_store::SessionMetadata::new(
+    let metadata = SessionMetadata::new(
         cwd.clone(),
         provider_name,
         model_config.model_name.clone(),

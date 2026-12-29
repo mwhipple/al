@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use crate::runtime::{Effect, apply_effect};
     use crate::session::{Session, session_with_log};
-    use crate::session_store::Record;
+    use al_session_store::Record;
     use oi_kit_agent::machine::MachineSession;
     use oi_kit_agent::operation::MachineEffect;
     use std::fs;

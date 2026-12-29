@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use oi_kit_providers::conversation::message::{Message, MessageContentBlock, ToolRequest, ToolResponse};
 
-use crate::session_store::Record;
+use al_session_store::Record;
 
 /// How a tool invocation ended.
 ///

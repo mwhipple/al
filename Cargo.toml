@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+al_session_store = { path = "al_session_store" }
 anyhow = { version = "1.0" }
 async-stream = { version = "0.3" }
 async-trait = { version = "0.1" }
@@ -41,4 +42,4 @@ name = "specs"
 harness = false  # Cucumber drives execution and reports per scenario
 
 [workspace]
-members = ["al_cfg_serde"]
+members = ["al_cfg_serde", "al_session_store"]
