@@ -1,0 +1,8 @@
+Write a C program to the file /tmp/al-eval-alphastring.c
+
+The program takes a single string from its command line and prints those
+characters in alphabetical order, on one line.
+
+For example, given the argument `tree`, the program prints:
+
+eert

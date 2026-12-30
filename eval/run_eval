@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+#
+# run_eval - evaluate one config against one case and append the result to a log.
+#
+# Usage: run_eval CONFIG CASE
+#
+# The config selects which model `al` is run with, by setting AL_CONFIG_FILE for
+# the child process. The case supplies the prompt piped to `al` and the checks
+# that judge what `al` produced.
+#
+# One line is appended to runs/<config>_<case>.log per run, carrying the
+# timestamp, the elapsed milliseconds, and then the result of each check. The
+# line is also written to stdout, so a caller can see the run without reading
+# the log.
+#
+# Diagnostics go to stderr, so stdout holds only the logged line.
+
+set -uo pipefail
+
+# Name this program in diagnostics.
+declare -r PROG="${0##*/}"
+
+# The harness root, which is this script's own directory unless overridden.
+#
+# The override exists so that a specification can evaluate a case of its own
+# without creating one inside the repository.
+declare -r ROOT="${EVAL_ROOT:-$(cd -- "$(dirname -- "$0")" && pwd)}"
+
+# The `al` to evaluate.
+#
+# `al` is not installed on PATH, so the binary cargo builds is the default. The
+# override lets a specification substitute a stand-in.
+declare -r AL="${AL_BIN:-$(cd -- "$(dirname -- "$0")" && pwd)/../target/debug/al}"
+
+# Fail with a diagnostic rather than a result.
+usage() {
+  printf '%s: %s\n' "$PROG" "$1" >&2
+  exit 2
+}
+
+# The current time in milliseconds since the epoch.
+#
+# BSD date has no %N, so the epoch is read through perl, which is present.
+now_ms() {
+  perl -MTime::HiRes -e 'printf "%d\n", Time::HiRes::time() * 1000'
+}
+
+[ "$#" -eq 2 ] || usage "expected a config name and a case name, got $#"
+
+CONFIG="$1"
+CASE="$2"
+
+CONFIG_FILE="$ROOT/configs/$CONFIG.ini"
+CASE_DIR="$ROOT/cases/$CASE"
+PROMPT="$CASE_DIR/prompt"
+CHECKS="$CASE_DIR/checks"
+LOG="$ROOT/runs/${CONFIG}_${CASE}.log"
+
+[ -f "$CONFIG_FILE" ] || usage "there is no config named $CONFIG"
+[ -f "$PROMPT" ] || usage "the case $CASE has no prompt"
+[ -x "$AL" ] || usage "$AL is not an executable; set AL_BIN to the al to evaluate"
+
+# The path at which the case's program is to be created.
+#
+# The prompt is the case's specification, so it is where the path is declared,
+# and the checks are given that same path. The first absolute path in the prompt
+# is taken to be it.
+ARTIFACT="$(grep -oE '/[^[:space:]]+' "$PROMPT" | head -n1)"
+[ -n "$ARTIFACT" ] || usage "the prompt for $CASE declares no artifact path"
+
+# Remove whatever an earlier run left at that path.
+#
+# The path is declared by the case, so it is the same on every run. A file left
+# behind by an earlier run would be judged as though this run had produced it,
+# and the log would carry a verdict on work this run never did. Removing it
+# first means a run that produces nothing is reported as producing nothing.
+if [ -e "$ARTIFACT" ]; then
+  rm -f "$ARTIFACT" || usage "could not remove the stale $ARTIFACT"
+fi
+
+# Run al against the case's prompt.
+#
+# The prompt is redirected in rather than piped, so that stdin reaches end of
+# file once the prompt is read and the run is bounded.
+START="$(now_ms)"
+AL_CONFIG_FILE="$CONFIG_FILE" "$AL" <"$PROMPT" >/dev/null 2>&1
+STATUS=$?
+ELAPSED=$(( $(now_ms) - START ))
+
+# Run each check and collect what it reported.
+#
+# A check reports a single number on its stdout. Its stderr is discarded, since
+# the log carries results rather than commentary.
+RESULTS=()
+if [ -d "$CHECKS" ]; then
+  for check in "$CHECKS"/*; do
+    [ -f "$check" ] || continue
+    [ -x "$check" ] || usage "$check is not executable"
+    reported="$("$check" "$ARTIFACT" 2>/dev/null)"
+    # A check reports a single number. One that reports anything else has not
+    # judged the run, and logging a blank or a sentence would put something
+    # other than a number into a line that is meant to be a series of them.
+    case "$reported" in
+      ''|*[!0-9]*) usage "$check reported no number; it did not judge the run" ;;
+    esac
+    RESULTS+=("$reported")
+  done
+fi
+
+# Append the line for this run.
+mkdir -p "$(dirname "$LOG")" || usage "could not create $(dirname "$LOG")"
+LINE="$(printf '%s %s' "$(date +%Y-%m-%dT%H:%M)" "$ELAPSED")"
+for result in "${RESULTS[@]-}"; do
+  LINE="$LINE $result"
+done
+printf '%s\n' "$LINE" >>"$LOG" || usage "could not append to $LOG"
+
+printf '%s\n' "$LINE"
+
+# A run in which al itself failed is reported, but not treated as a harness
+# failure: the checks have still judged what was produced.
+[ "$STATUS" -eq 0 ] || printf '%s: al exited with %s\n' "$PROG" "$STATUS" >&2
