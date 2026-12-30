@@ -24,6 +24,12 @@ struct World {
     scripts: Vec<ScriptOutcome>,
     /// The C program a scenario has arranged for the check under specification.
     check_program: Option<PathBuf>,
+    /// The harness root a scenario has arranged for the runner under specification.
+    harness_root: Option<PathBuf>,
+    /// The name of the case in that harness root.
+    harness_case: Option<String>,
+    /// The results the checks a scenario has installed are to report.
+    check_results: Vec<i64>,
 }
 
 /// The result of one invocation of a script under specification.

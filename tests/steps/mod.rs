@@ -2,4 +2,5 @@
 
 mod alphastring_check;
 mod bash;
+mod run_eval;
 mod rust;
