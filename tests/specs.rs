@@ -24,6 +24,8 @@ struct World {
     scripts: Vec<ScriptOutcome>,
     /// The board a scenario has arranged for the dispatcher under specification.
     gh_dispatch: Option<GhDispatch>,
+    /// The structure a scenario observed on the Rust side after Scheme composed it.
+    tr7_entries: Option<Vec<(String, String)>>,
 }
 
 /// The result of one invocation of a script under specification.
