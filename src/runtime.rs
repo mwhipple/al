@@ -6,6 +6,7 @@
 use crate::{
     al_inference_runner::InferenceRunner,
     forwarding_inference::ForwardingInference,
+    loop_guard::DuplicateAssistantMessageOperation,
     recoverability::{Recoverability, UnrecoverableErrorOperation},
     session::{ExecutionEnvironment, Session},
     shell::Shell,
@@ -315,6 +316,20 @@ impl<S: Sinker> SessionLoader<Session> for Runtime<S> {
     }
 }
 
+/// How many trailing messages the looping guard inspects for a repeated
+/// assistant message.
+///
+/// This is a constructor parameter of the operation and deliberately has no
+/// configuration-file, CLI, TOML or YAML surface, matching the precedent set by
+/// [`crate::recoverability`].
+const LOOP_GUARD_WINDOW: usize = 4;
+
+/// The text the looping guard emits when it finds a repeated assistant message.
+///
+/// As with [`LOOP_GUARD_WINDOW`], this is supplied at the point of wiring and
+/// has no configuration surface of its own.
+const LOOP_GUARD_NUDGE: &str = "You have repeated yourself. Try a different approach.";
+
 /// This is a core part of prepping the runtime,
 /// but also should likely be extensible.
 ///
@@ -353,6 +368,16 @@ fn agent(
     // error in the first place: once an unrecoverable error is trailing there
     // is nothing left to infer, and issuing another request would only loop.
     steps.push(Step::Operation(unrecoverable));
+    // The guard reacts to an assistant reply, so it runs after the operations
+    // that produce those replies and ahead of the next inference. That is what
+    // gives the agent a chance to break out of a repetition before it is asked
+    // to continue. It is composed last so that the nudge it emits cannot mask
+    // a trailing unrecoverable error from the operation above, which depends
+    // on that error being the trailing entry.
+    steps.push(Step::Operation(Arc::new(DuplicateAssistantMessageOperation::new(
+        LOOP_GUARD_WINDOW,
+        LOOP_GUARD_NUDGE,
+    ))));
     steps.push(Step::Inference(Arc::new(poker)));
     StateMachine::new(steps, cancel)
 }
