@@ -10,8 +10,10 @@
 //! message records, since it does not change from message to message and
 //! applies until the next such event is emitted.
 //!
-//! This module is locally a leaf: it depends on the provider types and serde,
-//! but on nothing else in the crate.
+//! This crate is a leaf: it depends on the provider types and serde, but on
+//! nothing else. It is a crate rather than a module of `al` so that readers of
+//! the log - the assistant itself, and any analysis tool - can depend on the
+//! record format without depending on the assistant.
 use anyhow::{Context, Result, bail};
 use oi_kit_providers::conversation::{Conversation, message::{Message, MessageUsage}};
 use serde::{Deserialize, Serialize};

@@ -1,0 +1,22 @@
+[package]
+name = "al_session_trace"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+al_session_store = { path = "../al_session_store" }
+anyhow = { version = "1.0" }
+oi-kit-provider-types = { version = "0.1.0-alpha.15" }
+oi-kit-providers = { version = "0.1.0-alpha.15" }
+rmcp = { version = "3.10" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+
+[dev-dependencies]
+cucumber = "0.23"
+serde_json = { version = "1" }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "process"] }
+
+[[test]]
+name = "specs"
+harness = false  # Cucumber drives execution and reports per scenario

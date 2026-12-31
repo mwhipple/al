@@ -23,8 +23,8 @@
 //! but the immediate takeaway is that session is logically
 //! significant and should be kept in decent shape.
 //!
-//! This module depends on [crate::session_store] to describe a session.
-use crate::session_store::{NoopStore, Record, SessionLog, SessionMetadata, SessionStore};
+//! This module depends on [al_session_store] to describe a session.
+use al_session_store::{NoopStore, Record, SessionLog, SessionMetadata, SessionStore};
 use anyhow::Result;
 use log::{debug, error, trace};
 use oi_kit_agent::machine::MachineSession;
