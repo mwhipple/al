@@ -132,6 +132,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "al_session_trace"
+version = "0.1.0"
+dependencies = [
+ "al_session_store",
+ "anyhow",
+ "cucumber",
+ "oi-kit-provider-types",
+ "oi-kit-providers",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

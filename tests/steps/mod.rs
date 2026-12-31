@@ -2,4 +2,3 @@
 
 mod bash;
 mod rust;
-mod session_trace;

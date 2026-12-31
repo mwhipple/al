@@ -3,27 +3,29 @@
 //! Reading a session log back otherwise requires knowing the record schema:
 //! which content items carry a tool call, where the exit status sits, and how a
 //! tool-level failure differs from a non-zero exit. That knowledge lives in
-//! [al::session_trace], and this is only the way to reach it.
+//! [al_session_trace], and this is only the way to reach it.
+//!
+//! What to read is supplied by the caller. This tool holds no configuration of
+//! its own: it does not look up where sessions are kept, so it can be pointed at
+//! any log without being coupled to how the assistant was configured.
 
 use std::env;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
-use al::cfg::Config;
-use al::session_trace::{Selection, traces_in};
+use al_session_trace::{Selection, traces_in};
 
 /// Run the tool, letting an error reach stderr through `main`'s return.
 fn main() -> Result<()> {
     let (directory, selection) = arguments()?;
-    let directory = resolve_directory(directory)?;
     let traces = traces_in(&directory, &selection)?;
     println!("{}", serde_json::to_string_pretty(&traces)?);
     Ok(())
 }
 
 /// Read the session directory and the selection from the command line.
-fn arguments() -> Result<(Option<PathBuf>, Selection)> {
+fn arguments() -> Result<(PathBuf, Selection)> {
     let mut directory = None;
     let mut count = None;
     let mut names = Vec::new();
@@ -58,6 +60,10 @@ fn arguments() -> Result<(Option<PathBuf>, Selection)> {
         }
     }
 
+    let directory = directory.context(
+        "a session directory must be given; this tool does not read any configuration to find one",
+    )?;
+
     let selection = match (count, names.is_empty()) {
         (Some(count), true) => Selection::Count(count),
         (None, false) => Selection::Named(names),
@@ -68,27 +74,10 @@ fn arguments() -> Result<(Option<PathBuf>, Selection)> {
     Ok((directory, selection))
 }
 
-/// Resolve the session directory, falling back to the configured one.
-///
-/// The fallback follows the same convention the assistant itself uses: the
-/// configuration is named by `AL_CONFIG_FILE`, and the session directory is one
-/// of its values.
-fn resolve_directory(directory: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(directory) = directory {
-        return Ok(directory);
-    }
-    let path = env::var("AL_CONFIG_FILE")
-        .context("no session directory was given and AL_CONFIG_FILE is not set")?;
-    let config = Config::from_path(path)?;
-    config
-        .session_directory()
-        .context("the configuration names no session directory")
-}
-
 /// Describe the invocation on stdout, which is where usage belongs.
 fn usage() {
     println!(
-        "Usage: session_trace [OPTIONS] [SESSION_DIRECTORY]
+        "Usage: session_trace [OPTIONS] SESSION_DIRECTORY
 
 Emit the tool-call trace of one or more sessions as JSON on stdout.
 
@@ -97,7 +86,8 @@ Options:
   --session ID      trace only the named session; may be repeated
   -h, --help        show this message
 
-Without SESSION_DIRECTORY the directory configured under [session] is used,
-which is located through AL_CONFIG_FILE."
+SESSION_DIRECTORY names the directory holding the session logs to read. It is
+required: this tool reads no configuration, so it never infers where sessions
+are kept."
     );
 }

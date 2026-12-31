@@ -259,3 +259,25 @@ async fn the_traced_session_is(w: &mut World, expected: String) {
         "selection must name the sessions it returns"
     );
 }
+
+/// The most recent invocation of the binary under specification.
+fn latest(w: &World) -> &ScriptOutcome {
+    w.scripts
+        .last()
+        .expect("a scenario must request a trace before asserting on it")
+}
+
+/// The trace completed without failing.
+///
+/// A trace that cannot read a log must say so rather than reporting an empty
+/// trace, so success is part of the observable contract and not an assumption
+/// made by the other steps.
+#[then("the command succeeds")]
+async fn the_command_succeeds(w: &mut World) {
+    let outcome = latest(w);
+    assert!(
+        outcome.success,
+        "the trace should have succeeded; stderr was: {}",
+        outcome.stderr
+    );
+}

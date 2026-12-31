@@ -21,6 +21,5 @@ pub mod preconditions;
 pub mod recoverability;
 pub mod runtime;
 pub mod session;
-pub mod session_trace;
 pub mod shell;
 pub mod token_estimator;

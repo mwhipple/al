@@ -42,4 +42,4 @@ name = "specs"
 harness = false  # Cucumber drives execution and reports per scenario
 
 [workspace]
-members = ["al_cfg_serde", "al_session_store"]
+members = ["al_cfg_serde", "al_session_store", "al_session_trace"]
