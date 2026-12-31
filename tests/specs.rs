@@ -24,6 +24,14 @@ struct World {
     scripts: Vec<ScriptOutcome>,
     /// The board a scenario has arranged for the dispatcher under specification.
     gh_dispatch: Option<GhDispatch>,
+    /// The metaconstants a scenario has bound, by name.
+    ///
+    /// A metaconstant stands in for a value whose particular value is not what
+    /// the scenario turns on, so that the spec names the role a value plays
+    /// rather than a number that happens to have been typed. Binding them to
+    /// random values also keeps scenarios that reach shared state from
+    /// colliding with one another.
+    bindings: std::collections::HashMap<String, String>,
 }
 
 /// The result of one invocation of a script under specification.

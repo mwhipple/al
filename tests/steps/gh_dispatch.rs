@@ -22,6 +22,8 @@ use tokio::process::Command;
 
 use crate::{GhDispatch, ScriptOutcome, World};
 
+use super::{interpolate, interpolate_number};
+
 /// Where a scenario's fixtures are written, relative to the crate root.
 ///
 /// They live under `target/` so that they are already outside version control
@@ -64,9 +66,9 @@ async fn the_github_api_is_stubbed(w: &mut World) {
 }
 
 /// Say which project on the board is the one being dispatched.
-#[given(expr = "a project numbered {int}")]
-async fn a_project_numbered(w: &mut World, number: u32) {
-    dispatch(w).project_number = number;
+#[given(expr = "a project numbered {word}")]
+async fn a_project_numbered(w: &mut World, number: String) {
+    dispatch(w).project_number = interpolate_number(w, &number);
 }
 
 /// Say which kind of owner holds the project.
@@ -80,14 +82,16 @@ async fn the_project_is_owned_by(w: &mut World, kind: String) {
 }
 
 /// Put an issue on the board, with a priority.
-#[given(expr = "an issue numbered {int} in status {string} with urgency {string}")]
-async fn an_issue_with_urgency(w: &mut World, number: u32, status: String, urgency: String) {
+#[given(expr = "an issue numbered {word} in status {string} with urgency {string}")]
+async fn an_issue_with_urgency(w: &mut World, number: String, status: String, urgency: String) {
+    let number = interpolate_number(w, &number);
     dispatch(w).board.push((number, status, urgency));
 }
 
 /// Put an issue on the board that has no priority set.
-#[given(expr = "an issue numbered {int} in status {string} with no urgency")]
-async fn an_issue_without_urgency(w: &mut World, number: u32, status: String) {
+#[given(expr = "an issue numbered {word} in status {string} with no urgency")]
+async fn an_issue_without_urgency(w: &mut World, number: String, status: String) {
+    let number = interpolate_number(w, &number);
     dispatch(w).board.push((number, status, String::new()));
 }
 
@@ -95,9 +99,11 @@ async fn an_issue_without_urgency(w: &mut World, number: u32, status: String) {
 ///
 /// The state of the blocker is what decides whether the block still applies, so
 /// it is part of what a scenario says rather than something the stub decides.
-#[given(expr = "issue {int} is blocked by issue {int} whose state is {string}")]
-async fn issue_is_blocked_by(w: &mut World, from: u32, to: u32, state: String) {
+#[given(expr = "issue {word} is blocked by issue {word} whose state is {string}")]
+async fn issue_is_blocked_by(w: &mut World, from: String, to: String, state: String) {
     let root = format!("https://github.com/{REPO}");
+    let from = interpolate_number(w, &from);
+    let to = interpolate_number(w, &to);
     dispatch(w).edges.push(format!(
         "{root}/issues/{from}\t{root}/issues/{to}\tblockedBy\tOPEN\t{state}\tstub"
     ));
@@ -192,20 +198,20 @@ async fn the_dispatcher_exits_with_status(w: &mut World, expected: i32) {
 }
 
 /// Assert on which issue was dispatched, and to which role.
-#[then(expr = "the dispatch names issue {int} and the role {string}")]
-async fn the_dispatch_names_issue_and_role(w: &mut World, number: u32, role: String) {
+#[then(expr = "the dispatch names issue {word} and the role {string}")]
+async fn the_dispatch_names_issue_and_role(w: &mut World, number: String, role: String) {
     let outcome = latest(w);
     let row = outcome.stdout.lines().find(|line| !line.trim().is_empty()).unwrap_or_else(|| {
         panic!("nothing was dispatched; stderr was: {}", outcome.stderr)
     });
 
     let fields: Vec<&str> = row.split('\t').collect();
-    let expected_number = number.to_string();
+    let expected_number = interpolate_number(w, &number).to_string();
 
     assert_eq!(
         fields.first().copied(),
         Some(expected_number.as_str()),
-        "the dispatched issue was not {number}: {row:?}"
+        "the dispatched issue was not {expected_number}: {row:?}"
     );
     assert_eq!(
         fields.last().copied(),
@@ -226,8 +232,9 @@ async fn nothing_is_dispatched(w: &mut World) {
 }
 
 /// Assert on what the dispatcher changed on the board.
-#[then(expr = "the board records a move of the item for issue {int} to the option {string}")]
-async fn the_board_records_a_move(w: &mut World, number: u32, option: String) {
+#[then(expr = "the board records a move of the item for issue {word} to the option {string}")]
+async fn the_board_records_a_move(w: &mut World, number: String, option: String) {
+    let number = interpolate_number(w, &number);
     let recorded = recorded_mutations(w);
     let item = format!("PVTI_{number}");
     let option_id = status_option_id(&option);
@@ -387,6 +394,7 @@ async fn a_call_to_the_api_reports_an_error(w: &mut World, message: String) {
 /// so both are considered.
 #[then(expr = "the dispatcher reports {string}")]
 async fn the_dispatcher_reports(w: &mut World, expected: String) {
+    let expected = interpolate(w, &expected);
     let outcome = latest(w);
     let reported = format!("{}{}", outcome.stdout, outcome.stderr);
     assert!(
