@@ -83,6 +83,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "async-trait",
+ "cc",
  "configparser",
  "cucumber",
  "encoding_rs",
