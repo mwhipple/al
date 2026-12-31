@@ -23,3 +23,4 @@ pub mod runtime;
 pub mod session;
 pub mod shell;
 pub mod token_estimator;
+pub mod tr7;
