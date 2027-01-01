@@ -18,7 +18,7 @@ use std::slice;
 
 use anyhow::{Result, bail};
 
-/// A tr7 value. The C API defines `tr7_t` as `intptr_t`.
+/// Represents a tr7 value. The C API defines `tr7_t` as `intptr_t`.
 pub type Value = isize;
 
 unsafe extern "C" {
@@ -37,7 +37,7 @@ unsafe extern "C" {
     fn tr7_to_int(item: Value) -> i64;
 }
 
-/// A running tr7 interpreter.
+/// Represents a running tr7 interpreter.
 ///
 /// Destroying the engine releases the interpreter; the value returned by
 /// [`Engine::run`] belongs to that interpreter and must not outlive it.
@@ -92,7 +92,7 @@ impl Drop for Engine {
     }
 }
 
-/// Whether `value` is a tr7 string.
+/// Returns whether `value` is a tr7 string.
 pub fn is_string(value: Value) -> bool {
     unsafe { tr7_is_string(value) != 0 }
 }
@@ -117,17 +117,17 @@ pub fn string_to_owned(value: Value) -> Option<String> {
     }
 }
 
-/// The head of a list, or the void tr7 yields when the value is not a pair.
+/// Returns the head of a list, or the void tr7 yields when the value is not a pair.
 pub fn car(value: Value) -> Value {
     unsafe { tr7_car_or_void(value) }
 }
 
-/// The tail of a list, or the void tr7 yields when the value is not a pair.
+/// Returns the tail of a list, or the void tr7 yields when the value is not a pair.
 pub fn cdr(value: Value) -> Value {
     unsafe { tr7_cdr_or_void(value) }
 }
 
-/// The number of elements in a proper list.
+/// Returns the number of elements in a proper list.
 ///
 /// A negative result means the value is not a proper list: tr7 reports a
 /// circular list as -1 and a dotted or non-list value as a negative count.
@@ -139,7 +139,7 @@ pub fn list_length(value: Value) -> i64 {
     unsafe { tr7_list_length(value) as i64 }
 }
 
-/// The integer value of `value`.
+/// Returns the integer value of `value`.
 pub fn to_int(value: Value) -> i64 {
     unsafe { tr7_to_int(value) }
 }
