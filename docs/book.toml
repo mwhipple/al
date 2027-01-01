@@ -1,0 +1,17 @@
+[book]
+title = "al"
+description = "Conceptual background and guides for the al assistant."
+language = "en"
+src = "src"
+
+[build]
+# The book is built into the rustdoc output tree so that a single directory can
+# be published as the site: the book at `book/`, the rustdoc reference at the
+# crate paths rustdoc already produces.
+build-dir = "../target/doc/book"
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"
+
+[output.html]
+additional-js = ["mermaid.min.js", "mermaid-init.js"]
