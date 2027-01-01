@@ -4,6 +4,9 @@
 //! wiring that launches it. The split exists so that behaviour can be reached
 //! from integration tests: a binary-only crate exposes nothing to a `tests/`
 //! harness, so nothing in it could be specified from outside the crate.
+//!
+//! Conceptual background, guides and diagrams are kept in the [al book](../book/index.html),
+//! which is published alongside this reference.
 
 pub mod al_inference_runner;
 pub mod cfg;

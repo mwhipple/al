@@ -24,6 +24,11 @@ struct World {
     scripts: Vec<ScriptOutcome>,
     /// The board a scenario has arranged for the dispatcher under specification.
     gh_dispatch: Option<GhDispatch>,
+
+    /// The directory the documentation site is published from.
+    site: Option<PathBuf>,
+    /// The link a scenario has followed: the document holding it and the href.
+    site_link: Option<(PathBuf, String)>,
 }
 
 /// The result of one invocation of a script under specification.

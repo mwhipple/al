@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Build the documentation site: the rustdoc reference and the book, laid out in
+# a single directory so that one artifact can be published.
+#
+# The layout is part of the contract, not an implementation detail. The book is
+# published at `book/` and the rustdoc reference at the crate paths rustdoc
+# already produces; the cross-links between the two are written against those
+# positions, so moving either half breaks them.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+for tool in mdbook mdbook-mermaid; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "docs_site: $tool is not installed; install it with:" >&2
+    echo "  cargo install mdbook mdbook-mermaid" >&2
+    exit 1
+  fi
+done
+
+cargo doc --no-deps
+mdbook build docs
+
+echo '<meta http-equiv="refresh" content="0; url=al/index.html">' > target/doc/index.html
