@@ -15,9 +15,6 @@ declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
 # Source the shared library that records what this script reads from its
 # environment, and expands that record into the usage text.
 source "$HERE/guide.sh"
-# Hold the path of the gh_issue_graph script used for GraphQL queries. This is
-# overridable so that a specification can substitute an implementation without
-# having to copy this script into a fixture directory to redirect it.
 guide::variable GH_DISPATCH_GRAPH "path to the gh_issue_graph script (default: the one beside this script)"
 declare -r GRAPH="${GH_DISPATCH_GRAPH:-$HERE/gh_issue_graph}"
 
