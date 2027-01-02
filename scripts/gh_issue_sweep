@@ -15,14 +15,15 @@ declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
 # Hold the path of the gh_issue_graph script this wrapper delegates to.
 declare -r GRAPH="$HERE/gh_issue_graph"
 
-# Hold the repository to sweep, as OWNER/REPO. Leave this empty to resolve the
-# repository from the origin remote; REPO and that fallback reassign it.
+# Source the shared library that records what this script reads from its
+# environment, and expands that record into the usage text.
+source "$HERE/guide.sh"
+
+guide::variable REPO "repository to sweep, as OWNER/REPO (default: the origin remote)"
 declare REPO="${REPO:-}"
-# Hold the comma-separated states for the enumerated set. Leave this empty for
-# the default; STATES reassigns it.
+guide::variable STATES "states for the enumerated set: open, closed (default: open,closed)"
 declare STATES="${STATES:-}"
-# Hold the page size for GraphQL connections. Leave this empty for the default;
-# PAGE_SIZE reassigns it.
+guide::variable PAGE_SIZE "page size for GraphQL connections, 1-100 (default: 100)"
 declare PAGE_SIZE="${PAGE_SIZE:-}"
 
 usage() {
@@ -36,10 +37,11 @@ This wraps gh_issue_graph; the only added behaviour is resolving the
 repository from the origin remote. See gh_issue_graph --help for the
 output shape and the relationship types in scope.
 
-Environment:
-  REPO        repository to sweep (default: the origin remote)
-  STATES      states for the enumerated set: open, closed (default: open,closed)
-  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
+USAGE
+
+  guide::environment
+
+  cat <<'USAGE'
 
 Options:
   -h, --help  show this message
