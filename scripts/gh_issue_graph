@@ -10,6 +10,14 @@ set -euo pipefail
 # Name this program in diagnostics and usage output.
 declare -r PROG="${0##*/}"
 
+# Hold the absolute path of the directory containing this script, so the shared
+# library beside it can be sourced.
+declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# Source the shared library that records what this script reads from its
+# environment, and expands that record into the usage text.
+source "$HERE/guide.sh"
+
 # Hold the connection names walked during traversal. Do not add `parent`: it is
 # a single Issue rather than a connection.
 declare -r CONNECTIONS="blockedBy blocking relatesTo subIssues trackedIssues trackedInIssues"
@@ -83,13 +91,11 @@ normalize_jq() {
 JQ
 }
 
-# Hold the repository whose issues are enumerated as additional seeds, as
-# OWNER/REPO. Leave this empty to skip enumeration; REPO reassigns it.
+guide::variable REPO "OWNER/REPO whose issues are also enumerated as seeds (default: skip enumeration)"
 declare REPO="${REPO:-}"
-# Hold the comma-separated states to enumerate and traverse. STATES reassigns
-# this.
+guide::variable STATES "states for the enumerated set: open, closed (default: open,closed)"
 declare STATES="${STATES:-open,closed}"
-# Hold the page size for GraphQL connections. PAGE_SIZE reassigns this.
+guide::variable PAGE_SIZE "page size for GraphQL connections, 1-100 (default: 100)"
 declare PAGE_SIZE="${PAGE_SIZE:-100}"
 # Hold the out-parameters of parse_issue_url: the owner, repository and number
 # of the issue URL it last matched. These are script-level variables that happen
@@ -109,10 +115,11 @@ A SEED is OWNER/REPO#NUMBER. Traversal starts at every seed and follows all
 relationships outward until no new issue is discovered, so the output covers the
 complete subgraph that each seed belongs to.
 
-Environment:
-  REPO        OWNER/REPO whose issues are also enumerated as seeds
-  STATES      states for the enumerated set: open, closed (default: open,closed)
-  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
+USAGE
+
+  guide::environment
+
+  cat <<'USAGE'
 
 Options:
   -h, --help  show this message
