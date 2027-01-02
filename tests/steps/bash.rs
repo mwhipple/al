@@ -180,3 +180,140 @@ fn only_path_on_stdout(outcome: &ScriptOutcome) -> String {
 
     path.to_string()
 }
+
+/// Put a script under specification.
+#[given(expr = "the script {string}")]
+async fn the_script(w: &mut World, name: String) {
+    w.script = Some(name);
+}
+
+/// Ask the script under specification for its help.
+#[when("it is asked for its help")]
+async fn it_is_asked_for_its_help(w: &mut World) {
+    let name = w
+        .script
+        .as_deref()
+        .expect("a script should have been named before it is asked for its help");
+
+    w.scripts.push(help(name).await);
+}
+
+#[then(expr = "the help names the variable {string}")]
+async fn the_help_names_the_variable(w: &mut World, variable: String) {
+    let entries = environment_entries(latest(w));
+    assert!(
+        entries.iter().any(|(name, _)| *name == variable),
+        "the help should name {variable}, so a caller knows the script reads it; the environment section was: {entries:?}"
+    );
+}
+
+#[then(expr = "the help names the variable {string} exactly once")]
+async fn the_help_names_the_variable_exactly_once(w: &mut World, variable: String) {
+    let entries = environment_entries(latest(w));
+    let named = entries
+        .iter()
+        .filter(|(name, _)| *name == variable)
+        .count();
+    assert_eq!(
+        named, 1,
+        "{variable} should be documented once, where it is declared, rather than twice; the environment section was: {entries:?}"
+    );
+}
+
+#[then(expr = "the help gives the default {string} for the variable {string}")]
+async fn the_help_gives_the_default(w: &mut World, default: String, variable: String) {
+    let documentation = documentation_for(&environment_entries(latest(w)), &variable);
+    assert!(
+        documentation.contains(&default),
+        "the help should state the default {default} for {variable}, so a caller knows what happens when it is unset; {variable} was documented as: {documentation:?}"
+    );
+}
+
+#[then(expr = "the help says the variable {string} is required")]
+async fn the_help_says_the_variable_is_required(w: &mut World, variable: String) {
+    let documentation = documentation_for(&environment_entries(latest(w)), &variable);
+    assert!(
+        documentation.contains("required"),
+        "the help should say {variable} is required, so a caller knows there is no default to fall back on; {variable} was documented as: {documentation:?}"
+    );
+}
+
+/// Run `scripts/<name> --help` and capture what it reported.
+///
+/// Asking for help must not depend on the environment, so no environment is
+/// arranged here: whatever the caller happens to have is what the script sees.
+async fn help(name: &str) -> ScriptOutcome {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("scripts")
+        .join(name);
+
+    let mut command = Command::new(&script);
+    command.arg("--help");
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+
+    let output = command
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{} should have run: {e}", script.display()));
+
+    ScriptOutcome {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        success: output.status.success(),
+        exit_code: output.status.code().unwrap_or(-1),
+    }
+}
+
+/// The environment variables the help output documents, in the order it lists them.
+///
+/// The help is read the way a caller reads it: the `Environment:` heading, then
+/// one entry per variable, with any deeper-indented lines belonging to the entry
+/// above them. Nothing about how the entries were produced is inspected, so the
+/// documentation can be consolidated without restating how.
+fn environment_entries(outcome: &ScriptOutcome) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut in_section = false;
+
+    for line in outcome.stdout.lines() {
+        if !in_section {
+            in_section = line.trim() == "Environment:";
+            continue;
+        }
+
+        if line.trim().is_empty() {
+            break;
+        }
+
+        let trimmed = line.trim_end();
+
+        if trimmed.starts_with("  ") && !trimmed.starts_with("   ") {
+            let mut words = trimmed.trim().splitn(2, char::is_whitespace);
+            let name = words.next().unwrap_or_default().to_string();
+            let documentation = words.next().unwrap_or_default().trim().to_string();
+            entries.push((name, documentation));
+        } else if let Some((_, documentation)) = entries.last_mut() {
+            if !documentation.is_empty() {
+                documentation.push(' ');
+            }
+            documentation.push_str(trimmed.trim());
+        }
+    }
+
+    entries
+}
+
+/// The documentation the help gives for one variable, failing the scenario if
+/// the help does not name it at all.
+fn documentation_for(entries: &[(String, String)], variable: &str) -> String {
+    entries
+        .iter()
+        .find(|(name, _)| name == variable)
+        .unwrap_or_else(|| {
+            panic!(
+                "the help should have named {variable}; the environment section was: {entries:?}"
+            )
+        })
+        .1
+        .clone()
+}

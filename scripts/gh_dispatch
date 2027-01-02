@@ -11,17 +11,16 @@ set -euo pipefail
 declare -r PROG="${0##*/}"
 # Hold the absolute path of the directory containing this script.
 declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
-# Hold the path of the gh_issue_graph script used for GraphQL queries. This is
-# overridable so that a specification can substitute an implementation without
-# having to copy this script into a fixture directory to redirect it.
+
+# Source the shared library that records what this script reads from its
+# environment, and expands that record into the usage text.
+source "$HERE/guide.sh"
+guide::variable GH_DISPATCH_GRAPH "path to the gh_issue_graph script (default: the one beside this script)"
 declare -r GRAPH="${GH_DISPATCH_GRAPH:-$HERE/gh_issue_graph}"
 
-# Hold the repository to dispatch from, as OWNER/REPO. Leave this empty to
-# resolve the repository from the origin remote; REPO and that fallback
-# reassign it.
+guide::variable REPO "repository to dispatch from, as OWNER/REPO (default: the origin remote)"
 declare REPO="${REPO:-}"
-# Hold the project to dispatch from, as OWNER/NUMBER or a bare NUMBER.
-# PROJECT reassigns this; there is no implicit default.
+guide::variable PROJECT "project to dispatch from, as OWNER/NUMBER or a bare NUMBER resolved against the repository owner (required)"
 declare PROJECT="${PROJECT:-}"
 # Hold the node id of the resolved project. Leave this empty until PROJECT has
 # been resolved against the repository owner.
@@ -29,7 +28,7 @@ declare PROJECT_ID=""
 # Hold the title of the resolved project, for diagnostics. Leave this empty
 # until PROJECT has been resolved.
 declare PROJECT_TITLE=""
-# Hold the page size for GraphQL connections. PAGE_SIZE reassigns this.
+guide::variable PAGE_SIZE "page size for GraphQL connections, 1-100 (default: 100)"
 declare PAGE_SIZE="${PAGE_SIZE:-100}"
 
 # Hold the board's Status single-select field and its Backlog option. The script
@@ -53,15 +52,11 @@ process it.
 The role is a logical identifier (planner, groomer, implementor), never a
 file path. Callers expand it as gh_rabbit/${role}.
 
-Environment:
-  PROJECT     project to dispatch from, as OWNER/NUMBER or a bare NUMBER
-              resolved against the repository owner. There is no implicit
-              default: guessing a board is worse than requiring it.
-  REPO        repository (default: the origin remote)
-  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
-  GH_DISPATCH_GRAPH
-              path to the gh_issue_graph script (default: the one beside this
-              script). Overridable so that a specification can substitute it.
+USAGE
+
+  guide::environment
+
+  cat <<'USAGE'
 
 Options:
   -h, --help  show this message

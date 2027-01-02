@@ -22,6 +22,8 @@ struct World {
     cargo_home: Option<PathBuf>,
     /// Every script invocation a scenario has made, in the order they were made.
     scripts: Vec<ScriptOutcome>,
+    /// The script a scenario has put under specification.
+    script: Option<String>,
     /// The board a scenario has arranged for the dispatcher under specification.
     gh_dispatch: Option<GhDispatch>,
 
