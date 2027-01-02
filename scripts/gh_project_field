@@ -14,12 +14,17 @@ set -euo pipefail
 # Name this program in diagnostics and usage output.
 declare -r PROG="${0##*/}"
 
-# Hold the repository the issue belongs to, as OWNER/REPO. Leave this empty to
-# resolve the repository from the origin remote; REPO and that fallback
-# reassign it.
+# Hold the absolute path of the directory containing this script, so the shared
+# library beside it can be sourced.
+declare -r HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# Source the shared library that records what this script reads from its
+# environment, and expands that record into the usage text.
+source "$HERE/guide.sh"
+
+guide::variable REPO "repository the issue belongs to, as OWNER/REPO (default: the origin remote)"
 declare REPO="${REPO:-}"
-# Hold the project to read and write, as OWNER/NUMBER or a bare NUMBER.
-# PROJECT reassigns this; there is no implicit default.
+guide::variable PROJECT "project to read and write, as OWNER/NUMBER or a bare NUMBER resolved against the repository owner (required)"
 declare PROJECT="${PROJECT:-}"
 # Hold the node id of the resolved project. Leave this empty until PROJECT
 # has been resolved against the repository owner.
@@ -27,11 +32,11 @@ declare PROJECT_ID=""
 # Hold the title of the resolved project, for diagnostics. Leave this empty
 # until PROJECT has been resolved.
 declare PROJECT_TITLE=""
-# Hold the page size for GraphQL connections. PAGE_SIZE reassigns this.
+guide::variable PAGE_SIZE "page size for GraphQL connections, 1-100 (default: 100)"
 declare PAGE_SIZE="${PAGE_SIZE:-100}"
-# Hold the name of the field to write. FIELD reassigns this.
+guide::variable FIELD "field to write (required by set)"
 declare FIELD_NAME="${FIELD:-}"
-# Hold the name of the option to write. OPTION reassigns this.
+guide::variable OPTION "option to write (required by set)"
 declare OPTION_NAME="${OPTION:-}"
 # Hold the id of the field resolved by resolve_field_id. Leave this empty until
 # the field name has been resolved; the set path reassigns it.
@@ -60,14 +65,11 @@ Commands:
   get   print every field value the issue has, as field<TAB>value
   set   set a single-select field by field name and option name
 
-Environment:
-  PROJECT     project to read and write, as OWNER/NUMBER or a bare NUMBER
-              resolved against the repository owner. There is no implicit
-              default: guessing a board is worse than requiring it.
-  REPO        repository the issue belongs to (default: the origin remote)
-  FIELD       field to write (required by set)
-  OPTION      option to write (required by set)
-  PAGE_SIZE   page size for GraphQL connections, 1-100 (default: 100)
+USAGE
+
+  guide::environment
+
+  cat <<'USAGE'
 
 Options:
   -h, --help  show this message
